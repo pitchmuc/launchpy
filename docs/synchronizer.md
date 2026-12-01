@@ -8,14 +8,14 @@ The Synchronizer will allow you to specify a template property and target proper
 
 ## Menu 
 
-[MENUI](#menu)
-[Pre Requisite](#pre-requisite)
-[Instantiation](#instantiation)
-[SyncComponent Method](#syncComponent-Method)
-[SyncComponents](#syncComponents)
-[SyncFromLibrary](#syncFromLibrary)
-[createTargetsLibrary](#createTargetsLibrary)
-[renameComponent](#renameComponent)
+* [MENUI](#menu)
+* [Pre Requisite](#pre-requisite)
+* [Instantiation](#instantiation)
+* [SyncComponent Method](#syncComponent-Method)
+* [SyncComponents](#syncComponents)
+* [SyncFromLibrary](#syncFromLibrary)
+* [createTargetsLibrary](#createTargetsLibrary)
+* [renameComponent](#renameComponent)
 
 
 ## PRE REQUISITE

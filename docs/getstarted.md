@@ -2,6 +2,22 @@
 
 On this page, an intro on how to start with the wrapper for Launch.
 
+## Menu
+
+- [Getting Started with the python wrapper for Launch API](#getting-started-with-the-python-wrapper-for-launch-api)
+  - [Menu](#menu)
+  - [1. Create an Adobe IO console account](#1-create-an-adobe-io-console-account)
+  - [2. Download the library](#2-download-the-library)
+  - [3. Setup a JSON with your information](#3-setup-a-json-with-your-information)
+    - [3. Bis Multi Org Setup](#3-bis-multi-org-setup)
+  - [4. Import the configuration file](#4-import-the-configuration-file)
+    - [4. Bis Multi Org Setup](#4-bis-multi-org-setup)
+    - [Proxy configuration](#proxy-configuration)
+  - [5. Instantiate the Admin class \& get Company ID to retrieve properties](#5-instantiate-the-admin-class--get-company-id-to-retrieve-properties)
+  - [6. Instanciate your Property class](#6-instanciate-your-property-class)
+  - [7. Use the property methods or Library methods](#7-use-the-property-methods-or-library-methods)
+
+
 ## 1. Create an Adobe IO console account
 
 First you should create an Adobe IO account and connect to a Product Profile.

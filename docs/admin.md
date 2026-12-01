@@ -3,6 +3,18 @@
 The Admin class is the first class that you would like to instantiate in order to retrieve useful information for further usage of the launchpy module.\
 This class enables you to realize actions that are within administrative panel.
 
+## Menu
+
+- [Admin class for launchpy](#admin-class-for-launchpy)
+  - [Menu](#menu)
+  - [getCompanyId](#getcompanyid)
+    - [getProperties](#getproperties)
+    - [searchComponent](#searchcomponent)
+    - [getAuditEvents](#getauditevents)
+    - [createProperty](#createproperty)
+    - [Other methods](#other-methods)
+    - [Extension Packages](#extension-packages)
+
 You can instantiate the Admin class once you have imported the information  
 
 ## getCompanyId

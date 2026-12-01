@@ -5,6 +5,17 @@ The Library class will enable you to manage your Library workflow through python
 By default the library instance is always going to move forward except if you set the require element.
 The Library instance has several attributes that should help you understand at which state the library is actually at.
 
+## Menu
+- [Library class](#library-class)
+  - [Menu](#menu)
+  - [Create a Library Instance](#create-a-library-instance)
+  - [Library attributes](#library-attributes)
+  - [The get methods](#the-get-methods)
+  - [Adding element to a library](#adding-element-to-a-library)
+  - [Environments settings](#environments-settings)
+  - [Building the library](#building-the-library)
+  - [Transition your library](#transition-your-library)
+
 ## Create a Library Instance
 
 There are 2 methods to create a library instance :
