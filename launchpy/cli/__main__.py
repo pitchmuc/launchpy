@@ -4,6 +4,7 @@ from launchpy.configs import _validate_proxy
 import argparse, cmd, shlex, json
 from functools import wraps
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from rich.panel import Panel
 from pathlib import Path
@@ -595,6 +596,32 @@ class SynchronizerCLI(cmd.Cmd):
     def _print_warning(self, message: str) -> None:
         console.print(message, style="yellow", markup=False, highlight=False)
 
+    def _print_dry_run_results(self, result: dict) -> None:
+        table = Table(title="Dry Run Results")
+        table.add_column("Component Name", style="cyan")
+        table.add_column("base-enabled", style="magenta")
+        table.add_column("base-published", style="blue")
+        for prop in self.synchronizer.targets.keys():
+            table.add_column(escape(str(prop)), style="green")
+        for key, items in result.items():
+            if not items:
+                continue
+            component_name = escape(str(key))
+            base_enabled = "[green]True[/green]" if items.get("base-enabled", False) else "[red]False[/red]"
+            base_published = "[green]True[/green]" if items.get("base-published", False) else "[red]False[/red]"
+            row = [component_name, base_enabled, base_published]
+            for prop in self.synchronizer.targets.keys():
+                raw_value = str(items.get(prop, ""))
+                escaped_value = escape(raw_value)
+                table_value = (
+                    f"[green]{escaped_value}[/green]"
+                    if raw_value == "Similar"
+                    else f"[yellow]{escaped_value}[/yellow]"
+                )
+                row.append(table_value)
+            table.add_row(*row)
+        console.print(table)
+
     def do_check_component(self,ars:Any):
         """Check if a specific component is in sync between source and destination properties."""
         parser = argparse.ArgumentParser(prog='check_component', add_help=True)
@@ -646,9 +673,13 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-p", "--published", help="Sync the latest published version of the rules. Default False.", action="store_true", default=False)
         parser.add_argument("-i", "--ignore_disabled", help="Skip disabled source rules. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process, including successes. Default False.", action="store_true", default=False)
+        parser.add_argument("-dr", "--dry_run", help="Simulate the synchronization without making any actual changes. Default False.", action="store_true", default=False)
         try:
             args = parser.parse_args(shlex.split(args))
-            result = self.synchronizer.syncRules(regex=args.regex, forceCreation=args.create, publishedVersion=args.published, ignoreDisabled=args.ignore_disabled, warningHandler=self._print_warning)
+            result = self.synchronizer.syncRules(regex=args.regex, forceCreation=args.create, publishedVersion=args.published, ignoreDisabled=args.ignore_disabled, dryRun=args.dry_run, warningHandler=self._print_warning)
+            if args.dry_run:
+                self._print_dry_run_results(result)
+                return
             for ruleName, targetResults in result.items():
                 for prop, message in (targetResults or {}).items():
                     if "does not exist" in message:
@@ -669,9 +700,13 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-p", "--published", help="Sync the latest published version of the data elements. Default False.", action="store_true", default=False)
         parser.add_argument("-i", "--ignore_disabled", help="Skip disabled source data elements. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process, including successes. Default False.", action="store_true", default=False)
+        parser.add_argument("-dr", "--dry_run", help="Simulate the synchronization without making any actual changes. Default False.", action="store_true", default=False)
         try:
             args = parser.parse_args(shlex.split(args))
-            result = self.synchronizer.syncDataElements(regex=args.regex, forceCreation=args.create, publishedVersion=args.published, ignoreDisabled=args.ignore_disabled, warningHandler=self._print_warning)
+            result = self.synchronizer.syncDataElements(regex=args.regex, forceCreation=args.create, publishedVersion=args.published, ignoreDisabled=args.ignore_disabled, dryRun=args.dry_run, warningHandler=self._print_warning)
+            if args.dry_run:
+                self._print_dry_run_results(result)
+                return
             for deName, targetResults in result.items():
                 for prop, message in (targetResults or {}).items():
                     if "does not exist" in message:
@@ -690,9 +725,13 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-r", "--regex", help="Regex pattern to filter extensions by name (partial match, non-case sensitive). Default None.", type=str, default=None)
         parser.add_argument("-c", "--create", help="Create extensions that do not exist in the destination property. Default False.", action="store_true", default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process. Default False.", action="store_true", default=False)
+        parser.add_argument("-dr", "--dry_run", help="Simulate the synchronization without making any actual changes. Default False.", action="store_true", default=False)
         try:
             args = parser.parse_args(shlex.split(args))
-            result = self.synchronizer.syncExtensions(regex=args.regex, forceCreation=args.create, verbose=args.verbose)
+            result = self.synchronizer.syncExtensions(regex=args.regex, forceCreation=args.create, verbose=args.verbose, dryRun=args.dry_run)
+            if args.dry_run:
+                self._print_dry_run_results(result)
+                return
             for extName, targetResults in result.items():
                 for prop, message in (targetResults or {}).items():
                     if "does not exist" in message:

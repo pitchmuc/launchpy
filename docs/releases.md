@@ -3,6 +3,13 @@
 This page gathered the changes made between version of the launchpy module.\
 This has been started after the 0.3.0 release.\
 
+## 0.5.6
+* Handling Windows path length limits during [extractProperty](./main.md#extractproperty) and [extractProperties](./main.md#extractproperties).
+* Writing a `__launchpy_shortened_paths__.txt` summary file inside each affected property export folder listing the item type, original name, full intended path, and new shortened path whenever any path is rewritten.
+* Emitting a single aggregated `ShortenedPathWarning` per affected property indicating how many paths were shortened and where to find `__launchpy_shortened_paths__.txt`.
+* Normalizing non-absolute leading-slash `folder` paths on Windows (such as `/repo/folder`) by automatically prefixing `.` so they resolve relative to the current working directory in both `extractProperty` and the CLI `extract_property` command.
+* Hardening `__safe_name__` to sanitize newline characters and strip trailing dots for Windows filename compatibility.
+
 ## 0.5.5
 * Adding [searchComponent](./admin.md#searchcomponent) to search rules, data elements and extensions by name across an organization's properties, with a regular-expression property filter, concurrent searches and cached component lists. Results contain the property name and component type; errors in one property do not stop the remaining searches.
 * Adding the [search_component](./cli.md#search_component) CLI command, including JSON output and saving results to a file named after the searched component.

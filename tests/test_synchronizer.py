@@ -592,9 +592,140 @@ class SynchronizerCLITests(unittest.TestCase):
                         getattr(shell, command)(arguments + " -r Sample -c -p")
                     method.assert_called_once_with(
                         regex="Sample", forceCreation=True, publishedVersion=True,
-                        ignoreDisabled=expected, warningHandler=shell._print_warning,
+                        ignoreDisabled=expected, dryRun=False,
+                        warningHandler=shell._print_warning,
                     )
                     console.print.assert_not_called()
+
+    def test_bulk_sync_dry_run_checks_without_mutating_targets(self):
+        helper = SynchronizerTests()
+        for kind, method_name in (
+            ("rules", "syncRules"),
+            ("data_elements", "syncDataElements"),
+        ):
+            with self.subTest(kind=kind):
+                sync, source, _ = helper.make_sync(kind, False, True)
+                method = getattr(sync, method_name)
+
+                result = method(dryRun=True)
+                self.assertIn(source["attributes"]["name"], result)
+                self.assertIs(result[source["attributes"]["name"]]["base-enabled"], False)
+                self.assertIn("enabled status is different", result[source["attributes"]["name"]]["Target"])
+
+                ignored = method(dryRun=True, ignoreDisabled=True)
+                self.assertEqual(
+                    ignored[source["attributes"]["name"]]["Target"],
+                    "Component is disabled and will be ignored during synchronization",
+                )
+                sync.targets["Target"]["api"].updateRule.assert_not_called()
+                sync.targets["Target"]["api"].updateDataElement.assert_not_called()
+
+        sync, _, _ = helper.make_sync("rules", True, True)
+        ext_source = {
+            "id": "EXbase",
+            "type": "extensions",
+            "attributes": {
+                "name": "core",
+                "version": "1.0.0",
+                "settings": "{}",
+                "delegate_descriptor_id": "core::extensionConfiguration::config",
+                "published": True,
+                "enabled": True,
+            },
+            "relationships": {"extension_package": {"data": {"id": "EPcore"}}},
+            "meta": {},
+        }
+        ext_target = deepcopy(ext_source)
+        ext_target["id"] = "EXtarget"
+        ext_target["attributes"]["settings"] = '{"different": true}'
+        sync.base["extensions"] = [ext_source]
+        sync.targets["Target"]["extensions"] = [ext_target]
+        ext_result = sync.syncExtensions(dryRun=True)
+        self.assertEqual(ext_result["core"]["Target"], "Extension settings are different")
+        sync.targets["Target"]["api"].updateExtension.assert_not_called()
+        sync.targets["Target"]["api"].createExtension.assert_not_called()
+
+    def test_bulk_sync_warning_handler_accepts_positional_argument(self):
+        helper = SynchronizerTests()
+        for kind, method_name in (
+            ("rules", "syncRules"),
+            ("data_elements", "syncDataElements"),
+        ):
+            with self.subTest(kind=kind):
+                sync, source, _ = helper.make_sync(kind)
+                sync.base["api"].getLatestPublishedVersion.side_effect = IndexError(
+                    "No published version"
+                )
+                callback = Mock()
+                result = getattr(sync, method_name)(None, False, True, False, True, callback)
+                self.assertEqual(result, {source["attributes"]["name"]: {}})
+                callback.assert_called_once()
+
+    def test_cli_dry_run_escapes_rich_markup_in_table(self):
+        helper = SynchronizerTests()
+        for kind, command in (
+            ("rules", "do_sync_rules"),
+            ("data_elements", "do_sync_data_elements"),
+        ):
+            with self.subTest(kind=kind):
+                sync, source, _ = helper.make_sync(kind, True, True)
+                bracket_name = "[b]Sample[/i]"
+                source["attributes"]["name"] = bracket_name
+                key = "rules" if kind == "rules" else "dataElements"
+                sync.targets["Target"][key] = []
+                shell = SynchronizerCLI(sync)
+                output = StringIO()
+                cli_console = Console(file=output, width=200, color_system=None)
+                with patch("launchpy.cli.__main__.console", cli_console):
+                    getattr(shell, command)("-dr")
+                rendered = output.getvalue()
+                self.assertIn("Dry Run Results", rendered)
+                self.assertIn(bracket_name, rendered)
+                self.assertNotIn("(!) Error:", rendered)
+
+    def test_cli_dry_run_published_skips_unpublished_rows_in_table(self):
+        helper = SynchronizerTests()
+        for kind, command in (
+            ("rules", "do_sync_rules"),
+            ("data_elements", "do_sync_data_elements"),
+        ):
+            with self.subTest(kind=kind):
+                sync, source, target = helper.make_sync(kind, True, False)
+                key = "rules" if kind == "rules" else "dataElements"
+                published_source = deepcopy(source)
+                published_source["id"] += "pub"
+                published_source["attributes"].update(name="Published item", published=True)
+                published_target = deepcopy(target)
+                published_target["id"] += "pub"
+                published_target["attributes"].update(
+                    name="Published item", enabled=True, published=True
+                )
+                sync.base[key].append(published_source)
+                sync.targets["Target"][key].append(published_target)
+
+                def get_latest_published(revisions):
+                    if revisions[0]["attributes"].get("published"):
+                        return revisions[0]
+                    raise IndexError("No published version")
+
+                sync.base["api"].getRevisions.side_effect = lambda item: [item]
+                sync.base["api"].getLatestPublishedVersion.side_effect = get_latest_published
+                sync.targets["Target"]["api"].getRevisions.side_effect = lambda item: [item]
+                sync.targets["Target"]["api"].getLatestPublishedVersion.side_effect = (
+                    get_latest_published
+                )
+
+                shell = SynchronizerCLI(sync)
+                output = StringIO()
+                cli_console = Console(file=output, width=200, color_system=None)
+                with patch("launchpy.cli.__main__.console", cli_console):
+                    getattr(shell, command)("-p -dr")
+                rendered = output.getvalue()
+                self.assertIn("Warning:", rendered)
+                self.assertIn("Published item", rendered)
+                self.assertIn("Similar", rendered)
+                table_section = rendered.split("Dry Run Results", 1)[1]
+                self.assertNotIn(source["attributes"]["name"], table_section)
 
     def test_ignore_disabled_rejects_invalid_boolean_without_syncing(self):
         for command, method_name in (

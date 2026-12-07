@@ -532,9 +532,13 @@ class Synchronizer:
         return results
 
     def syncRules(
-        self, regex:str=None, forceCreation:bool=False,
-        publishedVersion:bool=False, ignoreDisabled:bool=False,
-        *, warningHandler:Callable[[str], None] | None=None,
+        self, 
+        regex:str=None, 
+        forceCreation:bool=False,
+        publishedVersion:bool=False, 
+        ignoreDisabled:bool=False,
+        dryRun:bool=False, 
+        warningHandler:Callable[[str], None] | None=None,
     )->dict:
         """
         Synchronizing the rules in the base property to the target properties.
@@ -544,7 +548,8 @@ class Synchronizer:
             forceCreation : OPTIONAL : If set to True, it will sync the rules even if they do not exist in the target properties. If set to False, it will only sync the rules that already exist in the target properties. Default: False.
             publishedVersion : OPTIONAL : If set to True, sync the latest published version of the rules. Rules without a published version are warned about and skipped with an empty per-target result. Default: False.
             ignoreDisabled : OPTIONAL : Skip rules whose selected source revision is disabled. Skipped rules have an empty per-target result. Default: False.
-            warningHandler : OPTIONAL : A keyword-only callback receiving warning text instead of printing it. Default: None (plain print).
+            dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
+            warningHandler : OPTIONAL : A callback receiving warning text instead of printing it. Default: None (plain print).
         """
         if warningHandler is None:
             warningHandler = print
@@ -552,21 +557,35 @@ class Synchronizer:
         if regex is not None:
             base_rule_names = [rule for rule in base_rule_names if re.search(regex,rule)]
         results = {}
-        with ThreadPoolExecutor() as executor:
-            future_to_name = {executor.submit(self.syncComponent, componentName=rule, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): rule for rule in base_rule_names}
-            for future in future_to_name:
-                name = future_to_name[future]
-                try:
-                    results[name] = future.result()
-                except _NoPublishedVersionError as error:
-                    warningHandler(f'Warning: {error} Skipping synchronization to target properties: {", ".join(self.targets)}.')
-                    results[name] = {}
+        if dryRun:
+            with ThreadPoolExecutor() as executor:
+                future_to_name = {executor.submit(self.checkComponentSync, componentName=rule, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): rule for rule in base_rule_names}
+                for future in future_to_name:
+                    name = future_to_name[future]
+                    try:
+                        results[name] = future.result()
+                    except _NoPublishedVersionError as error:
+                        warningHandler(f'Warning: {error} Skipping synchronization to target properties: {", ".join(self.targets)}.')
+                        results[name] = {}
+        else:
+            with ThreadPoolExecutor() as executor:
+                future_to_name = {executor.submit(self.syncComponent, componentName=rule, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): rule for rule in base_rule_names}
+                for future in future_to_name:
+                    name = future_to_name[future]
+                    try:
+                        results[name] = future.result()
+                    except _NoPublishedVersionError as error:
+                        warningHandler(f'Warning: {error} Skipping synchronization to target properties: {", ".join(self.targets)}.')
+                        results[name] = {}
         return results
 
     def syncDataElements(
-        self, regex:str=None, forceCreation:bool=False,
-        publishedVersion:bool=False, ignoreDisabled:bool=False,
-        *, warningHandler:Callable[[str], None] | None=None,
+        self, regex:str=None, 
+        forceCreation:bool=False,
+        publishedVersion:bool=False, 
+        ignoreDisabled:bool=False,
+        dryRun:bool=False,
+        warningHandler:Callable[[str], None] | None=None,
     )->dict:
         """
         Synchronizing the data elements in the base property to the target properties.
@@ -576,7 +595,8 @@ class Synchronizer:
             forceCreation : OPTIONAL : If set to True, it will sync the data elements even if they do not exist in the target properties. If set to False, it will only sync the data elements that already exist in the target properties. Default: False.
             publishedVersion : OPTIONAL : If set to True, sync the latest published version of the data elements. Data elements without a published version are warned about and skipped with an empty per-target result. Default: False.
             ignoreDisabled : OPTIONAL : Skip data elements whose selected source revision is disabled. Skipped data elements have an empty per-target result. Default: False.
-            warningHandler : OPTIONAL : A keyword-only callback receiving warning text instead of printing it. Default: None (plain print).
+            dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
+            warningHandler : OPTIONAL : A callback receiving warning text instead of printing it. Default: None (plain print).
         """
         if warningHandler is None:
             warningHandler = print
@@ -584,18 +604,29 @@ class Synchronizer:
         if regex is not None:
             base_de_names = [de for de in base_de_names if re.search(regex,de)]
         results = {}
-        with ThreadPoolExecutor() as executor:
-            future_to_name = {executor.submit(self.syncComponent, componentName=de, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): de for de in base_de_names}
-            for future in future_to_name:
-                name = future_to_name[future]
-                try:
-                    results[name] = future.result()
-                except _NoPublishedVersionError as error:
-                    warningHandler(f'Warning: {error} Skipping synchronization to target properties: {", ".join(self.targets)}.')
-                    results[name] = {}
+        if dryRun:
+            with ThreadPoolExecutor() as executor:
+                future_to_name = {executor.submit(self.checkComponentSync, componentName=de, publishedVersion=publishedVersion,ignoreDisabled=ignoreDisabled): de for de in base_de_names}
+                for future in future_to_name:
+                    name = future_to_name[future]
+                    try:
+                        results[name] = future.result()
+                    except _NoPublishedVersionError as error:
+                        warningHandler(f'Warning: {error} Skipping synchronization to target properties: {", ".join(self.targets)}.')
+                        results[name] = {}
+        else:
+            with ThreadPoolExecutor() as executor:
+                future_to_name = {executor.submit(self.syncComponent, componentName=de, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): de for de in base_de_names}
+                for future in future_to_name:
+                    name = future_to_name[future]
+                    try:
+                        results[name] = future.result()
+                    except _NoPublishedVersionError as error:
+                        warningHandler(f'Warning: {error} Skipping synchronization to target properties: {", ".join(self.targets)}.')
+                        results[name] = {}
         return results
 
-    def syncExtensions(self,regex:str=None,forceCreation:bool=False, **kwargs)->dict:
+    def syncExtensions(self,regex:str=None,forceCreation:bool=False,dryRun:bool=False, **kwargs)->dict:
         """
         Take extensions from the Base and try to install them on the target properties.
         It will check if the extension is already installed in the target property, if not it will install it.
@@ -603,14 +634,19 @@ class Synchronizer:
         Arguments:
             regex : OPTIONAL : If you want to filter the extensions name to sync based on a regex pattern. Default: None (sync all extensions)
             forceCreation : OPTIONAL : If set to True, will force the creation of the extension even if it already exists. Default: False
+            dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
         """
         base_extensions = self.base['extensions']
         base_extension_names = [ext['attributes']['name'] for ext in base_extensions]
         if regex is not None:
             base_extension_names = [ext for ext in base_extension_names if re.search(regex,ext)]
         results = {}
-        for ext_name in base_extension_names:
-            results[ext_name] = self.syncComponent(componentName=ext_name,forceCreation=forceCreation,**kwargs)
+        if dryRun:
+            for ext_name in base_extension_names:
+                results[ext_name] = self.checkComponentSync(componentName=ext_name)
+        else:
+            for ext_name in base_extension_names:
+                results[ext_name] = self.syncComponent(componentName=ext_name,forceCreation=forceCreation,**kwargs)
         return results
 
     
@@ -811,24 +847,29 @@ class Synchronizer:
         """
         Check if the component,from the base property, is synced to the different target properties.
         It can also check for the Extensions.
-        It will return a dictionary with the key being the target property and the value being the result of the evaluation, such as {targetProperty: 'similar'} when component have same settings or {targetPropery : False} when component do not have same settings.
+        It will return a dictionary with the key being the target property and the value being the result of the evaluation, such as {targetProperty: 'Similar'} when component have same settings or {targetPropery : False} when component do not have same settings.
         Arguments:
             componentName : REQUIRED : the name of the component to compare
             componentID : REQUIRED : the id of the component to compare
             publishedVersion : OPTIONAL : if you want to compare to the version that has been published in your base vs the published version of your target.
-            excludeSimilar : OPTIONAL : If you do not want to see the result if the comparison provide a "similar" result. Similar means that the elements are about the same. Default: False. 
+            excludeSimilar : OPTIONAL : If you do not want to see the result if the comparison provide a "Similar" result. Similar means that the elements are about the same. Default: False. 
         possible kwargs:
             action_setting_path : [str,list] : The dot notation of the paths you want to verify for the settings object. ex: ["code","customAttributes"]. If not provided, the complete settings are compared.
             condition_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
             event_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
             libraryLinked : bool : If you want to pass ID that are associated to a specific library. Default: False
+            ignoreDisabled : bool : If you want to ignore components that are disabled. Default: False
         """
         if componentName is None and componentId is None:
             raise ValueError('Require a component Name of a component ID')
         cmp_baseDict = self.__prepareBaseComponent__(componentName=componentName,componentId=componentId,publishedVersion=publishedVersion,libraryLinked=kwargs.get('libraryLinked',False))
         dict_result = {tar:"" for tar in self.targets.keys()}
-        dict_result['base-enabled'] = cmp_baseDict['component']['attributes'].get('enabled',False)
+        dict_result['base-enabled'] = cmp_baseDict['component']['attributes'].get('enabled',False)        
         dict_result['base-published'] = cmp_baseDict['component']['attributes'].get('published',False)
+        if kwargs.get('ignoreDisabled',False) and not cmp_baseDict['component']['attributes'].get('enabled',False):
+            for tar in self.targets.keys():
+                dict_result[tar] = "Component is disabled and will be ignored during synchronization"
+            return dict_result
         if cmp_baseDict['component']['type'] == 'data_elements':
             for target in list(self.targets.keys()):
                 ## if it does not exist
@@ -979,11 +1020,11 @@ class Synchronizer:
         """
         Check if the components in a library, from the base property, is synced to the different target properties.
         By default, it will compare the version of the library to the latest version in the target properties.
-        It will return a dictionary with the key being the component name and the value being the result of the evaluation, such as {componentName: {'targetProperty': 'similar'}} when library have same settings.
+        It will return a dictionary with the key being the component name and the value being the result of the evaluation, such as {componentName: {'targetProperty': 'Similar'}} when library have same settings.
         Arguments:
             library : REQUIRED : the library name or the library ID to get the components.
             state : OPTIONAL : the state of the library to compare. Default: 'published', possible states: "development", "submitted", "approved", "rejected", "published"
-            excludeSimilar : OPTIONAL : If you do not want to see the result if the comparison provide a "similar" result. Similar means that the elements are about the same. Default: False. 
+            excludeSimilar : OPTIONAL : If you do not want to see the result if the comparison provide a "Similar" result. Similar means that the elements are about the same. Default: False. 
             libraryLinked : OPTIONAL : If set to True, it will use library linked components for comparison. Default: True.
             publishedVersion : OPTIONAL : If set to True, it will compare the components to the published version in the target properties. Default: False.
         """

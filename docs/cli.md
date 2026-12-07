@@ -587,15 +587,17 @@ Arguments:
 `-p`, `--published` : Flag. Sync the latest published version of the rules. Default False.
 `-i`, `--ignore_disabled` : Optional boolean. Skip disabled source rules. Default False; a bare flag means True. With `-p`, checks the latest published source revision.
 `-v`, `--verbose` : Flag. Display successful per-target status messages in green. Default False.
+`-dr`, `--dry_run` : Flag. Simulate the synchronization and display a summary table without making any actual changes. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync_rules -r "Rule Name" -c
 synchronizer:Base_Property_Name> sync_rules -i
 synchronizer:Base_Property_Name> sync_rules --ignore_disabled True -p
 synchronizer:Base_Property_Name> sync_rules -p -v
+synchronizer:Base_Property_Name> sync_rules -p -dr
 ```
 
-With `-p`, rules without a published source revision are skipped with a yellow warning, even without verbose output. Status messages are displayed directly, without additional component and property prefixes. Missing-target messages remain yellow and are displayed without `-v`.
+With `-p`, rules without a published source revision are skipped with a yellow warning, even without verbose output, and omitted from the dry-run table. Status messages are displayed directly, without additional component and property prefixes. Missing-target messages remain yellow and are displayed without `-v`.
 
 #### sync_data_elements
 Synchronize all data elements between the base property and target properties in a single call, instead of syncing them one by one with [sync](#sync).\
@@ -605,15 +607,17 @@ Arguments:
 `-p`, `--published` : Flag. Sync the latest published version of the data elements. Default False.
 `-i`, `--ignore_disabled` : Optional boolean. Skip disabled source data elements. Default False; a bare flag means True. With `-p`, checks the latest published source revision.
 `-v`, `--verbose` : Flag. Display successful per-target status messages in green. Default False.
+`-dr`, `--dry_run` : Flag. Simulate the synchronization and display a summary table without making any actual changes. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync_data_elements -r "Data Element Name" -c
 synchronizer:Base_Property_Name> sync_data_elements -i
 synchronizer:Base_Property_Name> sync_data_elements --ignore_disabled False
 synchronizer:Base_Property_Name> sync_data_elements -p -v
+synchronizer:Base_Property_Name> sync_data_elements -p -dr
 ```
 
-With `-p`, data elements without a published source revision are skipped with a yellow warning, even without verbose output. Status messages are displayed directly, without additional component and property prefixes. Missing-target messages remain yellow and are displayed without `-v`.
+With `-p`, data elements without a published source revision are skipped with a yellow warning, even without verbose output, and omitted from the dry-run table. Status messages are displayed directly, without additional component and property prefixes. Missing-target messages remain yellow and are displayed without `-v`.
 
 #### sync_extensions
 Synchronize all extensions between the base property and target properties in a single call, instead of syncing them one by one with [sync](#sync).\
@@ -621,9 +625,11 @@ Arguments:
 `-r`, `--regex`: Regex pattern to filter extensions by name (partial match, non-case sensitive). This is an optional parameter, if not provided, all extensions are synced.
 `-c`, `--create` : Flag. Create extensions that do not exist in the destination property. Default False.
 `-v`, `--verbose` : Flag. Print detailed information about the sync process. Default False.
+`-dr`, `--dry_run` : Flag. Simulate the synchronization and display a summary table without making any actual changes. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync_extensions -r "Extension Name" -c
+synchronizer:Base_Property_Name> sync_extensions -dr
 ```
 
 As with `sync_rules` and `sync_data_elements`, status messages are displayed without additional component and property prefixes. Missing-target messages are yellow; successful operations are green when `-v` is enabled.

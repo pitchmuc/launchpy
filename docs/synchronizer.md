@@ -196,6 +196,7 @@ If the extension(s) is already installed, it will check if the settings are the 
 Arguments:
 * regex : OPTIONAL : If you want to filter the extensions name to sync based on a regex pattern. Default: None (sync all extensions)
 * forceCreation : OPTIONAL : If set to True, will force the creation of the extension even if it already exists. Default: False
+* dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
 
 ## syncDataElements
 Synchronizing the data elements in the base property to the target properties.
@@ -204,7 +205,8 @@ Arguments:
 *  forceCreation : OPTIONAL : If set to True, it will sync the data elements even if they do not exist in the target properties. If set to False, it will only sync the data elements that already exist in the target properties. Default: False.
 *  publishedVersion : OPTIONAL : If set to True, it will sync the latest published version of the data elements. Default: False.
 *  ignoreDisabled : OPTIONAL : If set to True, skip data elements whose selected source revision has `enabled=False`. Default: False.
-*  warningHandler : OPTIONAL : Keyword-only callback receiving the full warning text instead of printing it. Default: None (plain `print`).
+*  dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
+*  warningHandler : OPTIONAL : Callback receiving the full warning text instead of printing it. Default: None (plain `print`).
 
 ## SyncRules
 It will synchronize the rules in the base property to the target properties.
@@ -213,7 +215,8 @@ Arguments:
 *  forceCreation : OPTIONAL : If set to True, it will sync the rules even if they do not exist in the target properties. If set to False, it will only sync the rules that already exist in the target properties. Default: False.
 *  publishedVersion : OPTIONAL : If set to True, it will sync the latest published version of the rules. Default: False.
 *  ignoreDisabled : OPTIONAL : If set to True, skip rules whose selected source revision has `enabled=False`. Default: False.
-*  warningHandler : OPTIONAL : Keyword-only callback receiving the full warning text instead of printing it. Default: None (plain `print`).
+*  dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
+
 
 For both methods, `publishedVersion=True` skips components that have no published source revision. A warning identifies the base property, component type and name, and target properties. Skipped components retain an empty per-target dictionary (`{}`) in the returned results, and the remaining components continue synchronizing. Other synchronization errors still raise. Calling `syncComponent` directly with an unpublished component and `publishedVersion=True` still raises an `IndexError`.
 
