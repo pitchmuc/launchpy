@@ -41,6 +41,7 @@ This document provides an overview of the command line interface (CLI) for `laun
       - [sync\_rules](#sync_rules)
       - [sync\_data\_elements](#sync_data_elements)
       - [sync\_extensions](#sync_extensions)
+      - [Dry-run synchronization](#dry-run-synchronization)
       - [rename\_component](#rename_component)
       - [get\_targets](#get_targets)
       - [upgrade\_extension](#upgrade_extension)
@@ -587,7 +588,7 @@ Arguments:
 `-p`, `--published` : Flag. Sync the latest published version of the rules. Default False.
 `-i`, `--ignore_disabled` : Optional boolean. Skip disabled source rules. Default False; a bare flag means True. With `-p`, checks the latest published source revision.
 `-v`, `--verbose` : Flag. Display successful per-target status messages in green. Default False.
-`-dr`, `--dry_run` : Flag. Simulate the synchronization and display a summary table without making any actual changes. Default False.
+`-dr`, `--dry_run` : Flag. Compare components without changing them and display the [dry-run results table](#dry-run-synchronization). Default False; no boolean value is required.
 
 ```bash
 synchronizer:Base_Property_Name> sync_rules -r "Rule Name" -c
@@ -607,7 +608,7 @@ Arguments:
 `-p`, `--published` : Flag. Sync the latest published version of the data elements. Default False.
 `-i`, `--ignore_disabled` : Optional boolean. Skip disabled source data elements. Default False; a bare flag means True. With `-p`, checks the latest published source revision.
 `-v`, `--verbose` : Flag. Display successful per-target status messages in green. Default False.
-`-dr`, `--dry_run` : Flag. Simulate the synchronization and display a summary table without making any actual changes. Default False.
+`-dr`, `--dry_run` : Flag. Compare components without changing them and display the [dry-run results table](#dry-run-synchronization). Default False; no boolean value is required.
 
 ```bash
 synchronizer:Base_Property_Name> sync_data_elements -r "Data Element Name" -c
@@ -625,7 +626,7 @@ Arguments:
 `-r`, `--regex`: Regex pattern to filter extensions by name (partial match, non-case sensitive). This is an optional parameter, if not provided, all extensions are synced.
 `-c`, `--create` : Flag. Create extensions that do not exist in the destination property. Default False.
 `-v`, `--verbose` : Flag. Print detailed information about the sync process. Default False.
-`-dr`, `--dry_run` : Flag. Simulate the synchronization and display a summary table without making any actual changes. Default False.
+`-dr`, `--dry_run` : Flag. Compare components without changing them and display the [dry-run results table](#dry-run-synchronization). Default False; no boolean value is required.
 
 ```bash
 synchronizer:Base_Property_Name> sync_extensions -r "Extension Name" -c
@@ -633,6 +634,33 @@ synchronizer:Base_Property_Name> sync_extensions -dr
 ```
 
 As with `sync_rules` and `sync_data_elements`, status messages are displayed without additional component and property prefixes. Missing-target messages are yellow; successful operations are green when `-v` is enabled.
+
+#### Dry-run synchronization
+
+Use the bare `-dr` or `--dry_run` flag with `sync_rules`, `sync_data_elements` or `sync_extensions` to compare components without creating, updating or deleting them. API reads are still performed. Omit the flag to run normal synchronization.
+
+```bash
+synchronizer:Base_Property_Name> sync_rules --dry_run -r "^Page"
+synchronizer:Base_Property_Name> sync_data_elements -dr -p -i
+synchronizer:Base_Property_Name> sync_extensions -dr
+```
+
+All three commands display a `Dry Run Results` table, even without `-v`, instead of the normal synchronization status messages:
+
+| Column | Meaning |
+| --- | --- |
+| `Component Name` | Source component name. |
+| `base-enabled` | Enabled state of the selected source revision. |
+| `base-published` | Published state of the selected source revision. |
+| One column per target property | `Similar`, a difference or missing-component message, or an ignored-component message. |
+
+Source booleans are green for `True` and red for `False`. Exact `Similar` target results are green; all other target messages are yellow. Bracketed text in component names, target headers and status messages is displayed literally, not interpreted as Rich markup.
+
+For rules and data elements:
+* `-p` compares the latest published source and target revisions. Components without a published source revision produce a yellow warning and are omitted from the table. Targets without a published revision fall back to their current version, with a `(draft)` or `(not published)` annotation.
+* `-i` keeps disabled source components visible in the table with `Component is disabled and will be ignored during synchronization` for each target. With `-p`, the enabled state comes from the published source revision.
+
+Without `-p`, the comparison uses the versions loaded into the synchronizer; extension dry runs always use those current versions. This is a comparison report, not a complete synchronization plan: `--create` does not change missing-component messages, per-target dynamic component filters are not applied, and published-mode comparisons do not describe pending target draft changes. See [Dry-run synchronization](./synchronizer.md#dry-run-synchronization) for the Python result format.
 
 #### rename_component
 Rename a component in the destination property.

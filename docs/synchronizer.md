@@ -14,6 +14,10 @@ The Synchronizer will allow you to specify a template property and target proper
 * [SyncComponent Method](#syncComponent-Method)
 * [SyncComponents](#syncComponents)
 * [SyncFromLibrary](#syncFromLibrary)
+* [syncExtensions](#syncextensions)
+* [syncDataElements](#syncdataelements)
+* [SyncRules](#syncrules)
+* [Dry-run synchronization](#dry-run-synchronization)
 * [createTargetsLibrary](#createTargetsLibrary)
 * [renameComponent](#renameComponent)
 
@@ -196,7 +200,7 @@ If the extension(s) is already installed, it will check if the settings are the 
 Arguments:
 * regex : OPTIONAL : If you want to filter the extensions name to sync based on a regex pattern. Default: None (sync all extensions)
 * forceCreation : OPTIONAL : If set to True, will force the creation of the extension even if it already exists. Default: False
-* dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
+* dryRun : OPTIONAL : If set to True, return a read-only comparison report instead of synchronizing. Default: False. See [Dry-run synchronization](#dry-run-synchronization).
 
 ## syncDataElements
 Synchronizing the data elements in the base property to the target properties.
@@ -205,8 +209,8 @@ Arguments:
 *  forceCreation : OPTIONAL : If set to True, it will sync the data elements even if they do not exist in the target properties. If set to False, it will only sync the data elements that already exist in the target properties. Default: False.
 *  publishedVersion : OPTIONAL : If set to True, it will sync the latest published version of the data elements. Default: False.
 *  ignoreDisabled : OPTIONAL : If set to True, skip data elements whose selected source revision has `enabled=False`. Default: False.
-*  dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
-*  warningHandler : OPTIONAL : Callback receiving the full warning text instead of printing it. Default: None (plain `print`).
+*  dryRun : OPTIONAL : If set to True, return a read-only comparison report instead of synchronizing. Default: False. See [Dry-run synchronization](#dry-run-synchronization).
+*  warningHandler : OPTIONAL : Callback receiving the full warning text instead of printing it. Can be passed positionally after `dryRun`, or by keyword. Default: None (plain `print`).
 
 ## SyncRules
 It will synchronize the rules in the base property to the target properties.
@@ -215,19 +219,53 @@ Arguments:
 *  forceCreation : OPTIONAL : If set to True, it will sync the rules even if they do not exist in the target properties. If set to False, it will only sync the rules that already exist in the target properties. Default: False.
 *  publishedVersion : OPTIONAL : If set to True, it will sync the latest published version of the rules. Default: False.
 *  ignoreDisabled : OPTIONAL : If set to True, skip rules whose selected source revision has `enabled=False`. Default: False.
-*  dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
+*  dryRun : OPTIONAL : If set to True, return a read-only comparison report instead of synchronizing. Default: False. See [Dry-run synchronization](#dry-run-synchronization).
+*  warningHandler : OPTIONAL : Callback receiving the full warning text instead of printing it. Can be passed positionally after `dryRun`, or by keyword. Default: None (plain `print`).
 
-
-For both methods, `publishedVersion=True` skips components that have no published source revision. A warning identifies the base property, component type and name, and target properties. Skipped components retain an empty per-target dictionary (`{}`) in the returned results, and the remaining components continue synchronizing. Other synchronization errors still raise. Calling `syncComponent` directly with an unpublished component and `publishedVersion=True` still raises an `IndexError`.
+For both methods, `publishedVersion=True` skips components that have no published source revision, including during dry runs. A warning identifies the base property, component type and name, and target properties. Skipped components retain an empty per-target dictionary (`{}`) in the returned results, and the remaining components continue processing. Other errors still raise. Calling `syncComponent` directly with a component that has no published revision and `publishedVersion=True` still raises an `IndexError`.
 
 Warnings use plain `print` by default. The CLI passes a `warningHandler` that renders them in yellow with Rich, without changing library output or redirecting global stdout.
 
-For both methods, `ignoreDisabled=True` checks the source revision being synchronized, not the target's enabled state. With `publishedVersion=True`, it checks the latest published source revision rather than the current draft. Disabled components are not created or updated, even with `forceCreation=True`, and retain an empty per-target dictionary in the returned results.
+For both methods, `ignoreDisabled=True` checks the selected source revision, not the target's enabled state. With `publishedVersion=True`, it checks the latest published source revision rather than the current draft. Disabled components are not created or updated, even with `forceCreation=True`. During normal synchronization they retain an empty per-target dictionary; during dry runs they retain source metadata and an ignored-component message for each target.
 
 ```python
 synchronizor.syncRules(ignoreDisabled=True)
 synchronizor.syncDataElements(ignoreDisabled=True, publishedVersion=True)
 ```
+
+## Dry-run synchronization
+
+`syncRules`, `syncDataElements` and `syncExtensions` accept `dryRun=True` (default: `False`). They call [checkComponentSync](#checkcomponentsync) for each selected source component instead of synchronizing it. Dry runs still require API access for reads, but do not create, update or delete remote components.
+
+```python
+rule_report = synchronizor.syncRules(regex=r"^Page", dryRun=True)
+data_element_report = synchronizor.syncDataElements(
+    publishedVersion=True,
+    ignoreDisabled=True,
+    dryRun=True,
+)
+extension_report = synchronizor.syncExtensions(dryRun=True)
+```
+
+The returned dictionary is keyed by component name. Each non-empty result contains `base-enabled` and `base-published` booleans for the selected source revision, plus a comparison message for each target property. For example:
+
+```python
+{
+    "Page View": {
+        "Target Property 1": "Similar",
+        "Target Property 2": "Rule does not exist in Target",
+        "base-enabled": True,
+        "base-published": False,
+    }
+}
+```
+
+* `Similar` means the checked configuration matches; otherwise the message describes differences or a missing component.
+* For rules and data elements, `ignoreDisabled=True` reports `Component is disabled and will be ignored during synchronization` for each target when the selected source revision is disabled.
+* For rules and data elements, `publishedVersion=True` compares the latest published source and target revisions. A missing published source revision produces a warning and `{}` for that component. A target without a published revision falls back to its current version with a `(draft)` or `(not published)` annotation.
+* Without `publishedVersion=True`, comparisons use the component versions loaded into the synchronizer. Extension dry runs use this current-version comparison.
+
+This is a comparison report, not a complete synchronization plan. Missing components are reported the same way with or without `forceCreation=True`; dry runs do not label them as "would create". Per-target [dynamic component filters](#dynamic-component-filter) are not applied to these comparisons. Published-mode results compare published revisions, not any pending target draft changes.
 
 ## createTargetsLibrary
 
@@ -258,7 +296,7 @@ Arguments:
 
 Check if the component,from the base property, is synced to the different target properties.
 It can also check for the Extensions.\
-It will return a dictionary with the key being the target property and the value being the result of the evaluation, such as {targetProperty: 'similar'} when component have same settings or {targetPropery : '<difference>'} when component do not have same settings.\
+It will return a dictionary with the key being the target property and the value being the result of the evaluation, such as {targetProperty: 'Similar'} when component have same settings or {targetPropery : '<difference>'} when component do not have same settings.\
 See below for differences.\
 For rules and data elements, enabled-state differences are checked in both current and published modes. A matching configuration does not override an enabled-state difference with `"Similar"`. When a data element has multiple differences, they are returned together as a comma-separated message. Library dry runs use the same comparison logic.
 Arguments:
@@ -269,6 +307,7 @@ possible kwargs:
 * action_setting_path : [str,list] : The dot notation of the paths you want to verify for the settings object. ex: ["code","customAttributes"]. If not provided, the complete settings are compared.
 * condition_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
 * event_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
+* ignoreDisabled : bool : If True, return source metadata and `Component is disabled and will be ignored during synchronization` for every target when the selected source revision is disabled. Default: False.
 
 ### Check realised for component
 
@@ -311,10 +350,10 @@ For that reason, the wording `Similar` is used and not `Same` as they are not te
 
 #### publishedVersion for checking
 In the case that you want to compare the published versions, 2 similar problems could occure: 
-- **The base component is not published**. The result of that would be the **failing of the comparison** (an exception will be thrown) because you need to have your base clean to start a comparison with a published version.
-- **One or all the Targets properties do not have the component published**. In that case, I tried to handle that nicely and then try to default to the latest version for comparison. In the result, the following parenthesis would be added `(draft)`
+- **The base component has no published revision**. Direct comparisons raise an exception. Bulk `syncRules` and `syncDataElements` dry runs warn and skip the component instead, returning `{}` for it.
+- **One or all target properties have no published revision of the component**. The comparison falls back to the current target version and adds `(draft)` for data elements or `(not published)` for rules and extensions.
 
-Therefore, the `(draft)` is always referring to the target property.
+These annotations always refer to the target property.
 
 ## Dynamic Component filter
 

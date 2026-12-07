@@ -4,6 +4,11 @@ This page gathered the changes made between version of the launchpy module.\
 This has been started after the 0.3.0 release.\
 
 ## 0.5.6
+* Adding `dryRun=True` to [syncRules](./synchronizer.md#syncrules), [syncDataElements](./synchronizer.md#syncdataelements) and [syncExtensions](./synchronizer.md#syncextensions) for read-only component comparisons. Reports include `base-enabled`, `base-published` and per-target similarity, difference or missing-component messages; normal synchronization remains the default.
+* Adding `-dr` / `--dry_run` to the CLI [sync_rules](./cli.md#sync_rules), [sync_data_elements](./cli.md#sync_data_elements) and [sync_extensions](./cli.md#sync_extensions) commands. Dry runs display a `Dry Run Results` table without requiring verbose mode, with exact `Similar` results in green and other target messages in yellow.
+* Reporting disabled source rules and data elements as ignored when combining dry runs with `ignoreDisabled=True` or `-i`. Published-mode dry runs warn and skip components without a published source revision, retaining `{}` in Python results and omitting those rows from the CLI table.
+* Escaping Rich markup in dry-run component names, target property headers and status messages so bracketed text is displayed literally.
+* Allowing `warningHandler` to be passed positionally or by keyword to `syncRules` and `syncDataElements`, after the new `dryRun` parameter.
 * Handling Windows path length limits during [extractProperty](./main.md#extractproperty) and [extractProperties](./main.md#extractproperties).
 * Writing a `__launchpy_shortened_paths__.txt` summary file inside each affected property export folder listing the item type, original name, full intended path, and new shortened path whenever any path is rewritten.
 * Emitting a single aggregated `ShortenedPathWarning` per affected property indicating how many paths were shortened and where to find `__launchpy_shortened_paths__.txt`.
