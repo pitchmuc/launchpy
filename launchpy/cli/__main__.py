@@ -12,7 +12,31 @@ from datetime import datetime, timedelta
 from typing import Any, Concatenate, ParamSpec, ParamSpecKwargs
 from collections.abc import Callable
 import os
+from contextlib import contextmanager
 from copy import deepcopy
+import warnings
+
+@contextmanager
+def _capture_shortened_path_warnings():
+    """Collect ShortenedPathWarning messages for styled CLI output while forwarding other warnings."""
+    messages: list[str] = []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", launchpy.ShortenedPathWarning)
+        try:
+            yield messages
+        finally:
+            for warning_item in caught:
+                if issubclass(warning_item.category, launchpy.ShortenedPathWarning):
+                    messages.append(str(warning_item.message))
+                else:
+                    warnings.showwarning(
+                        warning_item.message,
+                        warning_item.category,
+                        warning_item.filename,
+                        warning_item.lineno,
+                        warning_item.file,
+                        warning_item.line,
+                    )
 
 def str2bool(v):
     if isinstance(v, bool):
@@ -1361,7 +1385,13 @@ class MainShell(cmd.Cmd):
 
     @login_required
     def do_extract_property(self, arg:Any) -> None:
-        """Extract all rules and components for a given property into folder."""
+        """
+        Extract all rules, data elements, and extensions for a given property into a folder.
+        On Windows, leading-slash relative folders (e.g. '/repo/folder') are prefixed with '.'.
+        If any exported path exceeds Windows length limits, oversized segments are shortened,
+        details are written to '__launchpy_shortened_paths__.txt' in the export folder, and a
+        yellow summary warning is displayed.
+        """
         parser = argparse.ArgumentParser(prog='extract_property', add_help=True)
         parser.add_argument("name", help="Name of the property to extract", type=str)
         parser.add_argument("-p","--published_version", help="Whether to extract only the latest published version for the components (default False)", type=str2bool, nargs="?", const=True, default=False)
@@ -1378,9 +1408,17 @@ class MainShell(cmd.Cmd):
                 return
             prop_def = matching_props[0]
             myproperty = launchpy.Property(prop_def, org_name=self.org_name)
+            target_folder = (
+                launchpy._normalize_export_folder(args.folder)
+                if args.folder is not None
+                else None
+            )
             console.print(f"Extracting property '{args.name}'...", style="blue")
-            launchpy.extractProperty(myproperty, publishedVersion=args.published_version, folder=args.folder, strictPublished=args.strict_published)
-            console.print(f"Extraction completed for property '{args.name}'. Check the folder '{args.folder if args.folder else launchpy.__safe_name__(args.name)}' for the output files.", style="green")
+            with _capture_shortened_path_warnings() as shortened_warnings:
+                launchpy.extractProperty(myproperty, publishedVersion=args.published_version, folder=target_folder, strictPublished=args.strict_published)
+            console.print(f"Extraction completed for property '{args.name}'. Check the folder '{target_folder if target_folder else launchpy.__safe_name__(args.name)}' for the output files.", style="green")
+            for warning_msg in shortened_warnings:
+                console.print(f"(!) Warning: {warning_msg}", style="yellow", markup=False)
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return
@@ -1394,13 +1432,18 @@ class MainShell(cmd.Cmd):
         Arguments:
             filter : OPTIONAL : If you want to filter by a specific property name. (regex compatible)
             publishedVersion : OPTIONAL : If you want to extract the published version of the properties.
+        If any exported paths exceed Windows length limits, each affected property folder receives a
+        '__launchpy_shortened_paths__.txt' report and a yellow summary warning is displayed per property.
         """
         parser = argparse.ArgumentParser(prog='extract_properties', add_help=True)
         parser.add_argument("-f", "--filter", help="Filter by property name (regex compatible)", type=str, default=None)
         parser.add_argument("-p", "--published_version", help="Whether to extract only the latest published version for the components (default False)", type=str2bool, nargs="?", const=True, default=False)
         try:
             args = parser.parse_args(shlex.split(arg))
-            launchpy.extractProperties(filter=args.filter, publishedVersion=args.published_version)
+            with _capture_shortened_path_warnings() as shortened_warnings:
+                launchpy.extractProperties(filter=args.filter, publishedVersion=args.published_version)
+            for warning_msg in shortened_warnings:
+                console.print(f"(!) Warning: {warning_msg}", style="yellow", markup=False)
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return

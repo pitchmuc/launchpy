@@ -315,11 +315,13 @@ By default, the folder name would be the name of the property, and it will conta
 Arguments:
 `name`: The name of the property to extract. This is a required parameter.
 `-p`, `--published_version`: Boolean. Extract only the latest published version of the components instead of the current (development) version. Default False. Possible values: `True`, `False`
-`-f`, `--folder`: The folder to extract the property into. This is an optional parameter, if not provided, it defaults to a folder named after the property in the current working directory.
+`-f`, `--folder`: The folder to extract the property into. This is an optional parameter, if not provided, it defaults to a folder named after the property in the current working directory. On Windows, non-absolute paths starting with `/` or `\` (such as `/repo/folder`) are automatically prefixed with `.` so they resolve relative to the current working directory.
 `-sp`, `--strict_published`: Optional boolean. With `--published_version True`, skip rules, data elements and extensions for which no published revision can be selected. Default True; a bare flag means True. Set to False to fall back to current versions.
 
 This can be useful for searching code or for backup purposes. Rule components are saved in a folder per rule, with separate `data_elements` and `extensions` folders.
 `--strict_published` has no effect without published-version extraction. Its default is True in the CLI, unlike the Python [extractProperty](./main.md#extractproperty) function, where `strictPublished` defaults to False.
+
+If any exported rule folder or JSON filename would exceed Windows path length limits (evaluated against each rule's actual component filenames), `launchpy` shortens only the oversized segment(s) at `_` boundaries with a short hash suffix, writes a `__launchpy_shortened_paths__.txt` mapping file in the export folder, and prints a single yellow summary warning showing the count of rewritten paths and the path to that file.
 
 ```bash
 
@@ -351,6 +353,7 @@ launchpy> extract_properties --filter "^Production" -p True
 ```
 
 This command uses the Python [extractProperties](./main.md#extractproperties) helper with up to five concurrent property exports. It waits for the exports to finish and displays errors if an export fails. There are no CLI options for the worker count, output folder or strict publication filtering.
+If any exported property has paths shortened for Windows length limits, a `__launchpy_shortened_paths__.txt` file is written inside that property's folder and a yellow summary warning is displayed in the CLI for each affected property.
 In a multi-org configuration, it uses the first configured organization, regardless of `--org_name` or `change_org`. Use [extract_property](#extract_property) to export a property from the current CLI organization.
 
 #### load_property

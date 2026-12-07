@@ -135,7 +135,7 @@ Extracts the rule components, data elements and extension configurations of one 
 Arguments:
 * property : REQUIRED : A Property instance or a property definition dictionary returned by `Admin.getProperties`.
 * publishedVersion : OPTIONAL : If set to True, extract the latest published revision of each component where available. Default: False (current versions).
-* folder : OPTIONAL : Output folder. Default: None (a folder named after the sanitized property name in the current working directory).
+* folder : OPTIONAL : Output folder. Default: None (a folder named after the sanitized property name in the current working directory). On Windows, non-absolute paths starting with `/` or `\` (for example `"/repo/folder"`) are automatically prefixed with `.` so they resolve relative to the current working directory.
 * strictPublished : OPTIONAL : With `publishedVersion=True`, skip rules, data elements and extensions for which a published revision cannot be selected. Default: False (fall back to the current version).
 
 ```python
@@ -149,6 +149,13 @@ lp.extractProperty(properties[0], publishedVersion=True, strictPublished=True, f
 
 `strictPublished` has no effect when `publishedVersion=False`. Errors selecting a published revision follow the same skip or fallback behavior; errors fetching revision lists still raise.
 The CLI [extract_property](./cli.md#extract_property) command exposes this option as `--strict_published`, with a default of `True` rather than the Python function's `False`.
+
+#### Long path handling (`__launchpy_shortened_paths__.txt`)
+Rule folders are evaluated against their actual component filenames before deciding whether shortening is needed, avoiding unnecessary rewrites when the real paths fit within Windows length limits (260 characters for files, 248 for directories, and 255 characters per path segment).
+When an exported folder or JSON file path would exceed those limits, `extractProperty`:
+* Shortens only the oversized segment(s) by the amount required, breaking at `_` boundaries when possible and appending a deterministic short hash suffix to prevent name collisions.
+* Writes a `__launchpy_shortened_paths__.txt` file in the property root folder listing each shortened element's type, original name, intended full path, and new shortened path (this file is not created when no paths are shortened).
+* Emits a single aggregated `ShortenedPathWarning` (a `UserWarning` subclass) reporting how many paths were shortened and pointing to the `__launchpy_shortened_paths__.txt` file.
 
 ### extractProperties
 
@@ -174,6 +181,8 @@ Each export keeps its existing internal pagination threads and asynchronous
 rule-component downloads, with its own event loops and HTTP client. `max_workers`
 limits concurrent properties, not the total number of threads or HTTP requests.
 Start with a small value to avoid excessive API traffic.
+
+Because each property is exported via `extractProperty`, any property with paths exceeding Windows length limits automatically shortens those paths, writes a `__launchpy_shortened_paths__.txt` summary file inside that property's folder, and emits one aggregated `ShortenedPathWarning` for that property.
 
 The CLI equivalent is [extract_properties](./cli.md#extract_properties).
 
