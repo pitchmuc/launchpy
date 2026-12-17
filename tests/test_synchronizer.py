@@ -2,6 +2,7 @@ from copy import deepcopy
 from io import StringIO
 import json
 from pathlib import Path
+import re
 import tempfile
 import threading
 import unittest
@@ -355,6 +356,105 @@ class SynchronizerTests(unittest.TestCase):
                     sync.targets["Target"][key][0]["attributes"]["enabled"], True
                 )
 
+    def test_bulk_sync_only_updates_disabled_components_in_a_mixed_batch(self):
+        for kind in ("rules", "data_elements"):
+            with self.subTest(kind=kind):
+                sync, source, target = self.make_sync(kind)
+                key = "rules" if kind == "rules" else "dataElements"
+                enabled_source = deepcopy(source)
+                enabled_source["id"] += "enabled"
+                enabled_source["attributes"].update(name="Enabled component", enabled=True)
+                enabled_target = deepcopy(target)
+                enabled_target["id"] += "enabled"
+                enabled_target["attributes"].update(name="Enabled component", enabled=False)
+                sync.base[key].append(enabled_source)
+                sync.targets["Target"][key].append(enabled_target)
+                api = sync.targets["Target"]["api"]
+                update = api.updateRule if kind == "rules" else api.updateDataElement
+                method = sync.syncRules if kind == "rules" else sync.syncDataElements
+
+                result = method(ignoreEnabled=True)
+
+                self.assertIn("Target", result[source["attributes"]["name"]])
+                self.assertEqual(result["Enabled component"], {})
+                update.assert_called_once()
+                self.assertIs(update.call_args.kwargs["attr_dict"]["enabled"], False)
+                self.assertEqual(
+                    [item["attributes"]["name"] for item in
+                     sync.targets["Target"]["libraryStack"][key]],
+                    [source["attributes"]["name"]],
+                )
+
+    def test_ignore_enabled_filters_selected_revision_in_sync_and_dry_runs(self):
+        for kind in ("rules", "data_elements"):
+            for published in (False, True):
+                for selected_enabled in (False, True):
+                    for dry_run in (False, True):
+                        with self.subTest(
+                            kind=kind, published=published,
+                            selected_enabled=selected_enabled, dry_run=dry_run,
+                        ):
+                            current_enabled = (
+                                not selected_enabled if published else selected_enabled
+                            )
+                            sync, source, _ = self.make_sync(
+                                kind, current_enabled, not selected_enabled
+                            )
+                            revision = deepcopy(source)
+                            revision["id"] += "published"
+                            revision["attributes"].update(
+                                enabled=selected_enabled, published=True
+                            )
+                            sync.base["api"].getLatestPublishedVersion.return_value = revision
+                            method = (
+                                sync.syncRules if kind == "rules"
+                                else sync.syncDataElements
+                            )
+
+                            result = method(
+                                ignoreEnabled=True, publishedVersion=published,
+                                dryRun=dry_run, forceCreation=True,
+                            )[source["attributes"]["name"]]
+
+                            api = sync.targets["Target"]["api"]
+                            if selected_enabled:
+                                self.assertEqual(api.mock_calls, [])
+                                if dry_run:
+                                    self.assertIs(result["base-enabled"], True)
+                                    self.assertEqual(
+                                        result["Target"],
+                                        "Component is enabled and will be ignored during synchronization",
+                                    )
+                                else:
+                                    self.assertEqual(result, {})
+                            elif dry_run:
+                                self.assertIs(result["base-enabled"], False)
+                                self.assertIn("enabled status is different", result["Target"])
+                            else:
+                                update = (
+                                    api.updateRule if kind == "rules"
+                                    else api.updateDataElement
+                                )
+                                update.assert_called_once()
+                                self.assertIs(
+                                    update.call_args.kwargs["attr_dict"]["enabled"], False
+                                )
+                            if dry_run:
+                                api.updateRule.assert_not_called()
+                                api.updateDataElement.assert_not_called()
+                                api.createRule.assert_not_called()
+                                api.createDataElement.assert_not_called()
+
+    def test_bulk_sync_rejects_conflicting_state_filters(self):
+        for kind in ("rules", "data_elements"):
+            with self.subTest(kind=kind):
+                sync, _, _ = self.make_sync(kind)
+                method = sync.syncRules if kind == "rules" else sync.syncDataElements
+                with self.assertRaisesRegex(ValueError, "ignoreDisabled.*ignoreEnabled"):
+                    method(ignoreDisabled=True, ignoreEnabled=True)
+                self.assertEqual(sync.targets["Target"]["api"].mock_calls, [])
+                self.assertEqual(sync.base["api"].mock_calls, [])
+
     def test_bulk_sync_filters_the_selected_published_revision(self):
         for kind in ("rules", "data_elements"):
             for published_enabled in (False, True):
@@ -566,22 +666,92 @@ class SynchronizerTests(unittest.TestCase):
 
 
 class SynchronizerCLITests(unittest.TestCase):
-    def test_ignore_disabled_accepts_optional_boolean_and_bare_flags(self):
+    def test_cli_library_dry_run_renders_results_table_without_syncing(self):
+        results = {
+            "[b]Library rule[/b]": {
+                "base-enabled": True,
+                "base-published": False,
+                "Target": "Similar",
+            },
+            "Library data element": {
+                "base-enabled": False,
+                "base-published": True,
+                "Target": "Data Element enabled status is different",
+            },
+            "Library extension": {
+                "base-enabled": True,
+                "base-published": True,
+                "Target": "Extension settings are different",
+            },
+        }
+        for arguments, linked, published in (
+            ('-n "Base library" -dr', True, False),
+            ("-id LBbase --dry_run True -p True", False, True),
+        ):
+            for comparison in (results, {}):
+                with self.subTest(arguments=arguments, empty=not comparison):
+                    sync = Mock(spec=Synchronizer)
+                    api = Mock(spec=Property)
+                    sync.base = {"name": "Base", "api": api}
+                    sync.targets = {"Target": {}}
+                    api.getLibraries.return_value = [
+                        {"id": "LBbase", "attributes": {"name": "Base library"}},
+                    ]
+                    library = api.getLibrary.return_value
+                    library.id = "LBbase"
+                    library.state = "published"
+                    sync.__checkLibrarySync__.return_value = comparison
+                    output = StringIO()
+                    cli_console = Console(file=output, width=200, color_system=None)
+
+                    with patch("launchpy.cli.__main__.console", cli_console):
+                        SynchronizerCLI(sync).do_sync_from_library(arguments)
+
+                    rendered = output.getvalue()
+                    self.assertIn("Dry Run Results", rendered)
+                    for column in (
+                        "Component Name", "base-enabled", "base-published", "Target",
+                    ):
+                        self.assertIn(column, rendered)
+                    for name, statuses in comparison.items():
+                        self.assertIn(name, rendered)
+                        self.assertIn(statuses["Target"], rendered)
+                    if comparison:
+                        self.assertIn("True", rendered)
+                        self.assertIn("False", rendered)
+                    self.assertNotIn("(!) Error:", rendered)
+                    sync.__checkLibrarySync__.assert_called_once_with(
+                        library="LBbase", state="published", excludeSimilar=False,
+                        libraryLinked=linked, publishedVersion=published,
+                    )
+                    self.assertEqual(len(sync.mock_calls), 1)
+                    library.getRules.assert_not_called()
+                    library.getDataElements.assert_not_called()
+                    library.getExtensions.assert_not_called()
+
+    def test_state_filters_accept_optional_boolean_and_bare_flags(self):
         options = (
-            ("", False),
-            ("-i", True),
-            ("--ignore_disabled", True),
-            ("-i True", True),
-            ("--ignore_disabled true", True),
-            ("-i False", False),
-            ("--ignore_disabled false", False),
-            ("--ignore_disabled=False", False),
+            ("", False, False),
+            ("-i", True, False),
+            ("--ignore_disabled", True, False),
+            ("-i True", True, False),
+            ("--ignore_disabled true", True, False),
+            ("-i False", False, False),
+            ("--ignore_disabled false", False, False),
+            ("--ignore_disabled=False", False, False),
+            ("-I", False, True),
+            ("--ignore_enabled", False, True),
+            ("-I True", False, True),
+            ("--ignore_enabled true", False, True),
+            ("-I False", False, False),
+            ("--ignore_enabled false", False, False),
+            ("--ignore_enabled=False", False, False),
         )
         for command, method_name in (
             ("do_sync_rules", "syncRules"),
             ("do_sync_data_elements", "syncDataElements"),
         ):
-            for arguments, expected in options:
+            for arguments, ignore_disabled, ignore_enabled in options:
                 with self.subTest(command=command, arguments=arguments):
                     sync = Mock(spec=Synchronizer)
                     sync.base = {"name": "Base"}
@@ -592,10 +762,25 @@ class SynchronizerCLITests(unittest.TestCase):
                         getattr(shell, command)(arguments + " -r Sample -c -p")
                     method.assert_called_once_with(
                         regex="Sample", forceCreation=True, publishedVersion=True,
-                        ignoreDisabled=expected, dryRun=False,
+                        ignoreDisabled=ignore_disabled, ignoreEnabled=ignore_enabled,
+                        dryRun=False,
                         warningHandler=shell._print_warning,
                     )
                     console.print.assert_not_called()
+
+    def test_cli_rejects_conflicting_state_filters_without_syncing(self):
+        for command, method_name in (
+            ("do_sync_rules", "syncRules"),
+            ("do_sync_data_elements", "syncDataElements"),
+        ):
+            for arguments in ("-i -I", "--ignore_enabled --ignore_disabled"):
+                with self.subTest(command=command, arguments=arguments):
+                    sync = Mock(spec=Synchronizer)
+                    sync.base = {"name": "Base"}
+                    with patch("sys.stderr", new_callable=StringIO) as stderr:
+                        getattr(SynchronizerCLI(sync), command)(arguments)
+                    getattr(sync, method_name).assert_not_called()
+                    self.assertIn("not allowed with argument", stderr.getvalue())
 
     def test_bulk_sync_dry_run_checks_without_mutating_targets(self):
         helper = SynchronizerTests()
@@ -727,19 +912,20 @@ class SynchronizerCLITests(unittest.TestCase):
                 table_section = rendered.split("Dry Run Results", 1)[1]
                 self.assertNotIn(source["attributes"]["name"], table_section)
 
-    def test_ignore_disabled_rejects_invalid_boolean_without_syncing(self):
+    def test_state_filters_reject_invalid_boolean_without_syncing(self):
         for command, method_name in (
             ("do_sync_rules", "syncRules"),
             ("do_sync_data_elements", "syncDataElements"),
         ):
-            with self.subTest(command=command):
-                sync = Mock(spec=Synchronizer)
-                sync.base = {"name": "Base"}
-                shell = SynchronizerCLI(sync)
-                with patch("sys.stderr") as stderr:
-                    getattr(shell, command)("--ignore_disabled invalid")
-                getattr(sync, method_name).assert_not_called()
-                self.assertTrue(stderr.write.called)
+            for flag in ("--ignore_disabled", "--ignore_enabled"):
+                with self.subTest(command=command, flag=flag):
+                    sync = Mock(spec=Synchronizer)
+                    sync.base = {"name": "Base"}
+                    shell = SynchronizerCLI(sync)
+                    with patch("sys.stderr") as stderr:
+                        getattr(shell, command)(flag + " invalid")
+                    getattr(sync, method_name).assert_not_called()
+                    self.assertTrue(stderr.write.called)
 
     def test_interactive_multi_org_config_sets_headers_for_all_organizations(self):
         configs = [
@@ -775,6 +961,247 @@ class SynchronizerCLITests(unittest.TestCase):
             self.assertEqual(headers["org_a"]["x-api-key"], "client-a")
             self.assertEqual(headers["org_b"]["x-gw-ims-org-id"], "orgB@AdobeOrg")
             self.assertEqual(headers["org_b"]["x-api-key"], "client-b")
+
+    def test_sync_log_option_logs_all_messages_and_respects_verbose(self):
+        log_name_pattern = re.compile(r"^log_\d{8}_\d{6}(?:_\d+)?\.txt$")
+
+        for verbose, flag_suffix in ((False, "-l"), (True, "-v --log")):
+            # 1. sync
+            with self.subTest(command="sync", verbose=verbose):
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    tmp_path = Path(tmp_dir)
+                    sync = Mock(spec=Synchronizer)
+                    sync.base = {"name": "Base"}
+                    sync.syncComponent.return_value = {
+                        "TargetA": 'Rule "Rule A" updated in "TargetA".',
+                        "TargetB": 'The rule "Rule A" does not exist in the target property "TargetB".',
+                    }
+                    output = StringIO()
+                    cli_console = Console(file=output, width=200, color_system=None)
+                    with (
+                        patch("launchpy.cli.__main__.console", cli_console),
+                        patch("launchpy.cli.__main__.Path.cwd", return_value=tmp_path),
+                    ):
+                        SynchronizerCLI(sync).do_sync(f'-n "Rule A" -c {flag_suffix}')
+
+                    log_files = list(tmp_path.glob("log_*.txt"))
+                    self.assertEqual(len(log_files), 1)
+                    self.assertRegex(log_files[0].name, log_name_pattern)
+                    lines = log_files[0].read_text(encoding="utf-8").splitlines()
+                    self.assertEqual(
+                        lines[0],
+                        f"command=sync | name='Rule A', id=None, published=False, create=True, verbose={verbose}, log=True",
+                    )
+                    self.assertEqual(
+                        lines[1:],
+                        [
+                            '[TargetA] Rule "Rule A" updated in "TargetA".',
+                            '[TargetB] The rule "Rule A" does not exist in the target property "TargetB".',
+                        ],
+                    )
+                    rendered = output.getvalue()
+                    self.assertIn('does not exist', rendered)
+                    self.assertIn(f"Log saved to {log_files[0].name}", rendered)
+                    if verbose:
+                        self.assertIn('updated in "TargetA"', rendered)
+                    else:
+                        self.assertNotIn('updated in "TargetA"', rendered)
+                    sync.syncComponent.assert_called_once_with(
+                        componentName="Rule A", publishedVersion=False, forceCreation=True, verbose=verbose
+                    )
+
+            # 2-4. sync_rules, sync_data_elements, sync_extensions
+            for cmd_name, method_name, extra_args, expected_param in (
+                ("sync_rules", "syncRules", '-r "^Page" -p', "regex='^Page'"),
+                ("sync_data_elements", "syncDataElements", '-r "^DE" -i', "ignore_disabled=True"),
+                ("sync_extensions", "syncExtensions", '-r "core" -c', "regex='core', create=True"),
+            ):
+                with self.subTest(command=cmd_name, verbose=verbose):
+                    with tempfile.TemporaryDirectory() as tmp_dir:
+                        tmp_path = Path(tmp_dir)
+                        sync = Mock(spec=Synchronizer)
+                        sync.base = {"name": "Base"}
+                        getattr(sync, method_name).return_value = {
+                            "Comp1": {
+                                "TargetA": 'Component "Comp1" updated in "TargetA".',
+                                "TargetB": 'Component "Comp1" does not exist in "TargetB".',
+                            }
+                        }
+                        output = StringIO()
+                        cli_console = Console(file=output, width=200, color_system=None)
+                        with (
+                            patch("launchpy.cli.__main__.console", cli_console),
+                            patch("launchpy.cli.__main__.Path.cwd", return_value=tmp_path),
+                        ):
+                            getattr(SynchronizerCLI(sync), f"do_{cmd_name}")(f"{extra_args} {flag_suffix}")
+
+                        log_files = list(tmp_path.glob("log_*.txt"))
+                        self.assertEqual(len(log_files), 1)
+                        self.assertRegex(log_files[0].name, log_name_pattern)
+                        lines = log_files[0].read_text(encoding="utf-8").splitlines()
+                        self.assertTrue(lines[0].startswith(f"command={cmd_name} | "))
+                        self.assertIn(expected_param, lines[0])
+                        self.assertIn(f"verbose={verbose}", lines[0])
+                        self.assertIn("log=True", lines[0])
+                        self.assertEqual(
+                            lines[1:],
+                            [
+                                'Component "Comp1" updated in "TargetA".',
+                                'Component "Comp1" does not exist in "TargetB".',
+                            ],
+                        )
+                        rendered = output.getvalue()
+                        self.assertIn("does not exist", rendered)
+                        if verbose:
+                            self.assertIn('updated in "TargetA"', rendered)
+                        else:
+                            self.assertNotIn('updated in "TargetA"', rendered)
+
+            # 5. sync_from_library
+            with self.subTest(command="sync_from_library", verbose=verbose):
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    tmp_path = Path(tmp_dir)
+                    sync = Mock(spec=Synchronizer)
+                    api = Mock(spec=Property)
+                    sync.base = {"name": "Base", "api": api}
+                    api.getLibraries.return_value = [{"id": "LB1", "attributes": {"name": "Release 1"}}]
+                    library = api.getLibrary.return_value
+                    library.id = "LB1"
+                    library.name = "Release 1"
+                    library.state = "published"
+                    library.getExtensions.return_value = [
+                        {"id": "EX1", "attributes": {"name": "core", "platform": "web"}}
+                    ]
+                    library.getRules.return_value = [
+                        {"id": "RL1", "attributes": {"name": "Rule 1"}, "links": {"self": "https://x/RL1"}}
+                    ]
+                    library.getDataElements.return_value = [
+                        {"id": "DE1", "attributes": {"name": "DE 1"}, "links": {"self": "https://x/DE1"}}
+                    ]
+                    sync.upgradeTargetExtension.return_value = {
+                        "TargetA": "Extension 'core' upgraded successfully.",
+                        "TargetB": "Could not upgrade extension 'core': failure",
+                    }
+                    sync.syncComponent.side_effect = [
+                        {
+                            "TargetA": 'Rule "Rule 1" updated in "TargetA".',
+                            "TargetB": 'The rule "Rule 1" does not exist in "TargetB".',
+                        },
+                        {
+                            "TargetA": 'Data element "DE 1" updated in "TargetA".',
+                        },
+                    ]
+                    output = StringIO()
+                    cli_console = Console(file=output, width=200, color_system=None)
+                    with (
+                        patch("launchpy.cli.__main__.console", cli_console),
+                        patch("launchpy.cli.__main__.Path.cwd", return_value=tmp_path),
+                    ):
+                        SynchronizerCLI(sync).do_sync_from_library(f'-n "Release 1" -ll False {flag_suffix}')
+
+                    log_files = list(tmp_path.glob("log_*.txt"))
+                    self.assertEqual(len(log_files), 1)
+                    self.assertRegex(log_files[0].name, log_name_pattern)
+                    lines = log_files[0].read_text(encoding="utf-8").splitlines()
+                    self.assertTrue(lines[0].startswith("command=sync_from_library | "))
+                    self.assertIn("name='Release 1'", lines[0])
+                    self.assertIn("library_linked=False", lines[0])
+                    self.assertIn(f"verbose={verbose}", lines[0])
+                    self.assertIn("log=True", lines[0])
+                    self.assertEqual(
+                        lines[1:],
+                        [
+                            "Upgrading 1 extension from library 'Release 1'...",
+                            "[TargetA] Extension 'core' upgraded successfully.",
+                            "[TargetB] Could not upgrade extension 'core': failure",
+                            "Syncing 1 rule from library 'Release 1'...",
+                            '[TargetA] Rule "Rule 1" updated in "TargetA".',
+                            '[TargetB] The rule "Rule 1" does not exist in "TargetB".',
+                            "Syncing 1 data element from library 'Release 1'...",
+                            '[TargetA] Data element "DE 1" updated in "TargetA".',
+                        ],
+                    )
+                    rendered = output.getvalue()
+                    self.assertIn("Upgrading 1 extension from library 'Release 1'...", rendered)
+                    self.assertIn("Could not upgrade extension 'core': failure", rendered)
+                    self.assertIn('does not exist in "TargetB"', rendered)
+                    if verbose:
+                        self.assertIn("Extension 'core' upgraded successfully.", rendered)
+                        self.assertIn('Rule "Rule 1" updated in "TargetA".', rendered)
+                        self.assertIn('Data element "DE 1" updated in "TargetA".', rendered)
+                    else:
+                        self.assertNotIn("Extension 'core' upgraded successfully.", rendered)
+                        self.assertNotIn('Rule "Rule 1" updated in "TargetA".', rendered)
+                        self.assertNotIn('Data element "DE 1" updated in "TargetA".', rendered)
+
+    def test_sync_log_option_handles_warnings_multiline_errors_dry_run_and_disabled_flag(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            sync = Mock(spec=Synchronizer)
+            sync.base = {"name": "Base"}
+            sync.targets = {"TargetA": {}}
+
+            # Disabled --log should not create any log file
+            sync.syncRules.return_value = {"Rule 1": {"TargetA": 'Rule "Rule 1" updated in "TargetA".'}}
+            with (
+                patch("launchpy.cli.__main__.console"),
+                patch("launchpy.cli.__main__.Path.cwd", return_value=tmp_path),
+            ):
+                SynchronizerCLI(sync).do_sync_rules("-r Rule")
+            self.assertEqual(list(tmp_path.glob("log_*.txt")), [])
+
+            # Warnings and multiline errors each occupy a single line in the log
+            def warn_and_fail(**kwargs):
+                kwargs["warningHandler"]("Warning: unpublished rule skipped.")
+                raise RuntimeError("First line\nSecond line")
+
+            sync.syncRules.side_effect = warn_and_fail
+            output = StringIO()
+            cli_console = Console(file=output, width=200, color_system=None)
+            with (
+                patch("launchpy.cli.__main__.console", cli_console),
+                patch("launchpy.cli.__main__.Path.cwd", return_value=tmp_path),
+            ):
+                SynchronizerCLI(sync).do_sync_rules("-p -l")
+
+            log_files = list(tmp_path.glob("log_*.txt"))
+            self.assertEqual(len(log_files), 1)
+            lines = log_files[0].read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertIn("command=sync_rules | ", lines[0])
+            self.assertEqual(lines[1], "Warning: unpublished rule skipped.")
+            self.assertEqual(lines[2], "(!) Error: First line Second line")
+
+        # Dry run with --log writes one line per component row
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            sync = Mock(spec=Synchronizer)
+            sync.base = {"name": "Base"}
+            sync.targets = {"TargetA": {}}
+            sync.syncRules.return_value = {
+                "Rule 1": {
+                    "base-enabled": True,
+                    "base-published": False,
+                    "TargetA": "Similar",
+                }
+            }
+            output = StringIO()
+            cli_console = Console(file=output, width=200, color_system=None)
+            with (
+                patch("launchpy.cli.__main__.console", cli_console),
+                patch("launchpy.cli.__main__.Path.cwd", return_value=tmp_path),
+            ):
+                SynchronizerCLI(sync).do_sync_rules("-dr -l")
+
+            log_files = list(tmp_path.glob("log_*.txt"))
+            self.assertEqual(len(log_files), 1)
+            lines = log_files[0].read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertIn("dry_run=True", lines[0])
+            self.assertEqual(
+                lines[1],
+                "Rule 1 | base-enabled=True | base-published=False | TargetA=Similar",
+            )
 
 
 if __name__ == "__main__":

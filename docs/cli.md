@@ -575,9 +575,11 @@ Arguments:
 `-p`, `--published` : Flag. Synchronize the latest published version of the component. Default False.
 `-c`, `--create` : Flag. Create the component if it does not exist. Default False.
 `-v`, `--verbose` : Flag. Print detailed information about the sync process. Default False.
+`-l`, `--log` : Flag. Log output messages (one line per message, prefixed with a first line listing the command and passed parameter values) to a `log_<timestamp>.txt` file. Works with or without `-v`: when `-v` is disabled, verbose messages are omitted from the terminal but still written to the log file. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync -n "Component Name" -p -c
+synchronizer:Base_Property_Name> sync -n "Component Name" -p -l
 ```
 
 #### sync_rules
@@ -587,15 +589,19 @@ Arguments:
 `-c`, `--create` : Flag. Create rules that do not exist in the destination property. Default False.
 `-p`, `--published` : Flag. Sync the latest published version of the rules. Default False.
 `-i`, `--ignore_disabled` : Optional boolean. Skip disabled source rules. Default False; a bare flag means True. With `-p`, checks the latest published source revision.
+`-I`, `--ignore_enabled` : Optional boolean. Synchronize only disabled source rules (`enabled=False`). Default False; a bare flag means True. With `-p`, checks the latest published source revision. Cannot be combined with `-i`.
 `-v`, `--verbose` : Flag. Display successful per-target status messages in green. Default False.
 `-dr`, `--dry_run` : Flag. Compare components without changing them and display the [dry-run results table](#dry-run-synchronization). Default False; no boolean value is required.
+`-l`, `--log` : Flag. Log output messages to a `log_<timestamp>.txt` file (first line records the command and parameter values, followed by one line per message). Logs verbose messages even when `-v` is disabled. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync_rules -r "Rule Name" -c
 synchronizer:Base_Property_Name> sync_rules -i
+synchronizer:Base_Property_Name> sync_rules -I
 synchronizer:Base_Property_Name> sync_rules --ignore_disabled True -p
 synchronizer:Base_Property_Name> sync_rules -p -v
 synchronizer:Base_Property_Name> sync_rules -p -dr
+synchronizer:Base_Property_Name> sync_rules -p -l
 ```
 
 With `-p`, rules without a published source revision are skipped with a yellow warning, even without verbose output, and omitted from the dry-run table. Status messages are displayed directly, without additional component and property prefixes. Missing-target messages remain yellow and are displayed without `-v`.
@@ -607,15 +613,19 @@ Arguments:
 `-c`, `--create` : Flag. Create data elements that do not exist in the destination property. Default False.
 `-p`, `--published` : Flag. Sync the latest published version of the data elements. Default False.
 `-i`, `--ignore_disabled` : Optional boolean. Skip disabled source data elements. Default False; a bare flag means True. With `-p`, checks the latest published source revision.
+`-I`, `--ignore_enabled` : Optional boolean. Synchronize only disabled source data elements (`enabled=False`). Default False; a bare flag means True. With `-p`, checks the latest published source revision. Cannot be combined with `-i`.
 `-v`, `--verbose` : Flag. Display successful per-target status messages in green. Default False.
 `-dr`, `--dry_run` : Flag. Compare components without changing them and display the [dry-run results table](#dry-run-synchronization). Default False; no boolean value is required.
+`-l`, `--log` : Flag. Log output messages to a `log_<timestamp>.txt` file (first line records the command and parameter values, followed by one line per message). Logs verbose messages even when `-v` is disabled. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync_data_elements -r "Data Element Name" -c
 synchronizer:Base_Property_Name> sync_data_elements -i
+synchronizer:Base_Property_Name> sync_data_elements -I
 synchronizer:Base_Property_Name> sync_data_elements --ignore_disabled False
 synchronizer:Base_Property_Name> sync_data_elements -p -v
 synchronizer:Base_Property_Name> sync_data_elements -p -dr
+synchronizer:Base_Property_Name> sync_data_elements -p -l
 ```
 
 With `-p`, data elements without a published source revision are skipped with a yellow warning, even without verbose output, and omitted from the dry-run table. Status messages are displayed directly, without additional component and property prefixes. Missing-target messages remain yellow and are displayed without `-v`.
@@ -627,25 +637,28 @@ Arguments:
 `-c`, `--create` : Flag. Create extensions that do not exist in the destination property. Default False.
 `-v`, `--verbose` : Flag. Print detailed information about the sync process. Default False.
 `-dr`, `--dry_run` : Flag. Compare components without changing them and display the [dry-run results table](#dry-run-synchronization). Default False; no boolean value is required.
+`-l`, `--log` : Flag. Log output messages to a `log_<timestamp>.txt` file (first line records the command and parameter values, followed by one line per message). Logs verbose messages even when `-v` is disabled. Default False.
 
 ```bash
 synchronizer:Base_Property_Name> sync_extensions -r "Extension Name" -c
 synchronizer:Base_Property_Name> sync_extensions -dr
+synchronizer:Base_Property_Name> sync_extensions -l
 ```
 
 As with `sync_rules` and `sync_data_elements`, status messages are displayed without additional component and property prefixes. Missing-target messages are yellow; successful operations are green when `-v` is enabled.
 
 #### Dry-run synchronization
 
-Use the bare `-dr` or `--dry_run` flag with `sync_rules`, `sync_data_elements` or `sync_extensions` to compare components without creating, updating or deleting them. API reads are still performed. Omit the flag to run normal synchronization.
+Use the `-dr` or `--dry_run` flag with `sync_rules`, `sync_data_elements`, `sync_extensions` or `sync_from_library` to compare components without creating, updating or deleting them. API reads are still performed. Omit the flag to run normal synchronization. (`sync_rules`, `sync_data_elements` and `sync_extensions` accept the bare flag; `sync_from_library` accepts either the bare flag or explicit `True`/`False`.)
 
 ```bash
 synchronizer:Base_Property_Name> sync_rules --dry_run -r "^Page"
 synchronizer:Base_Property_Name> sync_data_elements -dr -p -i
 synchronizer:Base_Property_Name> sync_extensions -dr
+synchronizer:Base_Property_Name> sync_from_library -n "Library Name" -dr
 ```
 
-All three commands display a `Dry Run Results` table, even without `-v`, instead of the normal synchronization status messages:
+All four commands display a `Dry Run Results` table, even without `-v`, instead of the normal synchronization status messages:
 
 | Column | Meaning |
 | --- | --- |
@@ -654,11 +667,12 @@ All three commands display a `Dry Run Results` table, even without `-v`, instead
 | `base-published` | Published state of the selected source revision. |
 | One column per target property | `Similar`, a difference or missing-component message, or an ignored-component message. |
 
-Source booleans are green for `True` and red for `False`. Exact `Similar` target results are green; all other target messages are yellow. Bracketed text in component names, target headers and status messages is displayed literally, not interpreted as Rich markup.
+Source booleans are green for `True` and red for `False`. Exact `Similar` target results are green; all other target messages are yellow. Bracketed text in component names, target headers and status messages is displayed literally, not interpreted as Rich markup. When combined with `-l` / `--log`, each row is also written as a single plain-text line to `log_<timestamp>.txt` (after the first-line command and argument header).
 
 For rules and data elements:
 * `-p` compares the latest published source and target revisions. Components without a published source revision produce a yellow warning and are omitted from the table. Targets without a published revision fall back to their current version, with a `(draft)` or `(not published)` annotation.
 * `-i` keeps disabled source components visible in the table with `Component is disabled and will be ignored during synchronization` for each target. With `-p`, the enabled state comes from the published source revision.
+* `-I` keeps enabled source components visible in the table with `Component is enabled and will be ignored during synchronization` for each target. Only disabled source components are selected for synchronization. With `-p`, the enabled state comes from the published source revision.
 
 Without `-p`, the comparison uses the versions loaded into the synchronizer; extension dry runs always use those current versions. This is a comparison report, not a complete synchronization plan: `--create` does not change missing-component messages, per-target dynamic component filters are not applied, and published-mode comparisons do not describe pending target draft changes. See [Dry-run synchronization](./synchronizer.md#dry-run-synchronization) for the Python result format.
 
@@ -747,10 +761,13 @@ This command allows you to synchronize a library from the base property to the t
 * `-c`, `--create`: Boolean. Create the component if it does not exist. Default `False`. Possible values: True, False
 * `-ll`, `--library_linked`: Boolean. Whether to use library linked components or not. If set to True, the sync will be done using the library linked components. If set to False, the sync will be done using the component IDs in the library. Default `True`. Possible values: True, False
 * `-p`, `--published`: Boolean. Sync the latest published version of the component instead of the current version. Default `False`. Possible values: True, False
-* `-dr`, `--dry_run`: Boolean. If set to True, will only check the sync status of the components without actually syncing them. Default `False`. Possible values: True, False
+* `-dr`, `--dry_run`: Optional boolean. Compare library components without changing them and display the same [dry-run results table](#dry-run-synchronization) as `sync_rules` and `sync_data_elements`, including source enabled/published states and one column per target property. Default `False`; a bare flag means `True`. Explicit `True` and `False` values are also accepted.
+* `-v`, `--verbose`: Optional boolean. Print detailed information about the sync process. Default `False`; a bare flag means `True`. Explicit `True` and `False` values are also accepted.
+* `-l`, `--log`: Optional boolean. Log output messages to a `log_<timestamp>.txt` file (first line records the command and parameter values, followed by one line per message). Logs verbose messages even when `-v` is disabled. Default `False`; a bare flag means `True`. Explicit `True` and `False` values are also accepted.
 
 ```bash
 synchronizer:Base_Property_Name> sync_from_library -id "LibraryId" -ll False -p True -dr True
+synchronizer:Base_Property_Name> sync_from_library -n "Library Name" -l
 ```
 
 

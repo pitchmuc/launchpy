@@ -211,6 +211,7 @@ Arguments:
 *  ignoreDisabled : OPTIONAL : If set to True, skip data elements whose selected source revision has `enabled=False`. Default: False.
 *  dryRun : OPTIONAL : If set to True, return a read-only comparison report instead of synchronizing. Default: False. See [Dry-run synchronization](#dry-run-synchronization).
 *  warningHandler : OPTIONAL : Callback receiving the full warning text instead of printing it. Can be passed positionally after `dryRun`, or by keyword. Default: None (plain `print`).
+*  ignoreEnabled : OPTIONAL : If set to True, synchronize only data elements whose selected source revision has `enabled=False`. Cannot be combined with `ignoreDisabled=True`. Default: False.
 
 ## SyncRules
 It will synchronize the rules in the base property to the target properties.
@@ -221,6 +222,7 @@ Arguments:
 *  ignoreDisabled : OPTIONAL : If set to True, skip rules whose selected source revision has `enabled=False`. Default: False.
 *  dryRun : OPTIONAL : If set to True, return a read-only comparison report instead of synchronizing. Default: False. See [Dry-run synchronization](#dry-run-synchronization).
 *  warningHandler : OPTIONAL : Callback receiving the full warning text instead of printing it. Can be passed positionally after `dryRun`, or by keyword. Default: None (plain `print`).
+*  ignoreEnabled : OPTIONAL : If set to True, synchronize only rules whose selected source revision has `enabled=False`. Cannot be combined with `ignoreDisabled=True`. Default: False.
 
 For both methods, `publishedVersion=True` skips components that have no published source revision, including during dry runs. A warning identifies the base property, component type and name, and target properties. Skipped components retain an empty per-target dictionary (`{}`) in the returned results, and the remaining components continue processing. Other errors still raise. Calling `syncComponent` directly with a component that has no published revision and `publishedVersion=True` still raises an `IndexError`.
 
@@ -228,9 +230,12 @@ Warnings use plain `print` by default. The CLI passes a `warningHandler` that re
 
 For both methods, `ignoreDisabled=True` checks the selected source revision, not the target's enabled state. With `publishedVersion=True`, it checks the latest published source revision rather than the current draft. Disabled components are not created or updated, even with `forceCreation=True`. During normal synchronization they retain an empty per-target dictionary; during dry runs they retain source metadata and an ignored-component message for each target.
 
+`ignoreEnabled=True` reverses this filter: enabled source components are not created or updated, and only disabled source components are synchronized. It uses the same revision selection and skipped-component result format. Setting both `ignoreDisabled=True` and `ignoreEnabled=True` raises `ValueError`.
+
 ```python
 synchronizor.syncRules(ignoreDisabled=True)
 synchronizor.syncDataElements(ignoreDisabled=True, publishedVersion=True)
+synchronizor.syncRules(ignoreEnabled=True)
 ```
 
 ## Dry-run synchronization
@@ -262,6 +267,7 @@ The returned dictionary is keyed by component name. Each non-empty result contai
 
 * `Similar` means the checked configuration matches; otherwise the message describes differences or a missing component.
 * For rules and data elements, `ignoreDisabled=True` reports `Component is disabled and will be ignored during synchronization` for each target when the selected source revision is disabled.
+* For rules and data elements, `ignoreEnabled=True` reports `Component is enabled and will be ignored during synchronization` for each target when the selected source revision is enabled.
 * For rules and data elements, `publishedVersion=True` compares the latest published source and target revisions. A missing published source revision produces a warning and `{}` for that component. A target without a published revision falls back to its current version with a `(draft)` or `(not published)` annotation.
 * Without `publishedVersion=True`, comparisons use the component versions loaded into the synchronizer. Extension dry runs use this current-version comparison.
 
@@ -308,6 +314,7 @@ possible kwargs:
 * condition_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
 * event_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
 * ignoreDisabled : bool : If True, return source metadata and `Component is disabled and will be ignored during synchronization` for every target when the selected source revision is disabled. Default: False.
+* ignoreEnabled : bool : If True, return source metadata and `Component is enabled and will be ignored during synchronization` for every target when the selected source revision is enabled. Default: False.
 
 ### Check realised for component
 

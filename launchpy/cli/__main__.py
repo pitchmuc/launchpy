@@ -10,12 +10,38 @@ from rich.panel import Panel
 from pathlib import Path
 import pandas as pd
 from datetime import datetime, timedelta
-from typing import Any, Concatenate, ParamSpec, ParamSpecKwargs
-from collections.abc import Callable
+from typing import Any, Concatenate, ParamSpec, ParamSpecKwargs, TextIO
+from collections.abc import Callable, Iterator
 import os
+import threading
 from contextlib import contextmanager
 from copy import deepcopy
 import warnings
+
+def _build_sync_log_path(directory: Path | None = None, now: datetime | None = None) -> Path:
+    """Build a unique timestamped log_<timestamp>.txt path."""
+    target_dir = directory if directory is not None else Path.cwd()
+    current_time = now if now is not None else datetime.now()
+    timestamp = current_time.strftime("%Y%m%d_%H%M%S")
+    log_path = target_dir / f"log_{timestamp}.txt"
+    if not log_path.exists():
+        return log_path
+    microsecond_stamp = f"{timestamp}_{current_time.strftime('%f')}"
+    log_path = target_dir / f"log_{microsecond_stamp}.txt"
+    counter = 1
+    while log_path.exists():
+        log_path = target_dir / f"log_{microsecond_stamp}_{counter}.txt"
+        counter += 1
+    return log_path
+
+def _sanitize_log_line(message: str) -> str:
+    """Normalize embedded line breaks so each logged message occupies a single line."""
+    return message.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+
+def _format_log_header(command: str, parsed_args: argparse.Namespace) -> str:
+    """Format the first log line with the command and all parsed argument values."""
+    params = ", ".join(f"{key}={value!r}" for key, value in vars(parsed_args).items())
+    return f"command={command} | {params}" if params else f"command={command}"
 
 @contextmanager
 def _capture_shortened_path_warnings():
@@ -592,9 +618,144 @@ class SynchronizerCLI(cmd.Cmd):
         super().__init__()
         self.synchronizer = synchronizer
         self.prompt = f"synchronizer:{self.synchronizer.base['name']}> "
+        self._log_file: TextIO | None = None
+        self._log_lock = threading.Lock()
+
+    @contextmanager
+    def _sync_log_session(self, command: str, parsed_args: argparse.Namespace) -> Iterator[Path | None]:
+        """
+        Context manager that optionally opens a timestamped log file (`log_<timestamp>.txt`)
+        for the duration of a sync command. When logging is enabled, writes the command and all
+        parsed arguments on line 1, binds `self._log_file` so helpers stream lines directly to disk,
+        always resets and closes the file on exit, and prints a confirmation message to the terminal.
+        When logging is disabled, yields `None` without creating a file.
+
+        Arguments:
+            command : REQUIRED : Name of the sync command being executed.
+                Possible values: "sync", "sync_rules", "sync_data_elements", "sync_extensions", "sync_from_library".
+            parsed_args : REQUIRED : `argparse.Namespace` of parsed CLI arguments for the command.
+                Uses `parsed_args.log` (`True` or `False`) to enable logging and writes all
+                argument key/value pairs on the first line of the log file.
+        Yields:
+            Path | None : Path to the created `log_<timestamp>.txt` file when `parsed_args.log` is `True`,
+                otherwise `None`.
+        """
+        if not getattr(parsed_args, "log", False):
+            yield None
+            return
+        log_path = _build_sync_log_path()
+        with open(log_path, "w", encoding="utf-8") as log_file:
+            self._log_file = log_file
+            try:
+                self._write_log_line(_format_log_header(command, parsed_args))
+                yield log_path
+            finally:
+                self._log_file = None
+        console.print(f"Log saved to {log_path.name}", style="green")
+
+    def _write_log_line(self, message: str) -> None:
+        """
+        Thread-safely append a single sanitized line to the active sync log file and flush immediately.
+        Acts as a no-op if no log session is active (`self._log_file` is `None`).
+
+        Arguments:
+            message : REQUIRED : Message text to write to the log file. Any embedded line breaks
+                (`\\r`, `\\n`) are replaced with spaces so each call writes exactly one line.
+        """
+        with self._log_lock:
+            if self._log_file is not None:
+                self._log_file.write(f"{_sanitize_log_line(message)}\n")
+                self._log_file.flush()
+
+    def _emit_sync_message(
+        self,
+        message: str,
+        *,
+        style: str | None = None,
+        verbose_only: bool = False,
+        verbose: bool = False,
+        markup: bool = True,
+        highlight: bool = True,
+    ) -> None:
+        """
+        Log a sync message to the active log file (if logging is enabled) and print it to the
+        terminal when it should be visible. Verbose-only messages are still written to the log file
+        even when `verbose` is `False`.
+
+        Arguments:
+            message : REQUIRED : Text to log and optionally print to the terminal.
+            style : OPTIONAL : Rich style/color applied when printing to the terminal.
+                Possible values: `None` (default terminal style) or any Rich style string
+                (e.g. "green", "yellow", "red", "blue"). Default: `None`.
+            verbose_only : OPTIONAL : If `True`, suppress terminal printing unless `verbose` is also `True`,
+                while still writing the message to the log file.
+                Possible values: `True`, `False`. Default: `False`.
+            verbose : OPTIONAL : Reflects whether `--verbose` (`-v`) is active for the current command;
+                controls terminal output for `verbose_only=True` messages.
+                Possible values: `True`, `False`. Default: `False`.
+            markup : OPTIONAL : Whether Rich should interpret bracket markup tags when printing.
+                Set to `False` for messages that may contain literal brackets.
+                Possible values: `True`, `False`. Default: `True`.
+            highlight : OPTIONAL : Whether Rich should apply automatic syntax highlighting when printing.
+                Possible values: `True`, `False`. Default: `True`.
+        """
+        self._write_log_line(message)
+        if not verbose_only or verbose:
+            print_kwargs: dict[str, Any] = {}
+            if style is not None:
+                print_kwargs["style"] = style
+            if not markup:
+                print_kwargs["markup"] = False
+            if not highlight:
+                print_kwargs["highlight"] = False
+            console.print(message, **print_kwargs)
+
+    def _emit_component_sync_results(self, result: dict, *, verbose: bool) -> None:
+        """
+        Emit per-target synchronization messages prefixed with `[<target_property>]` for
+        single-component syncs (`sync` and rule/data-element entries in `sync_from_library`).
+        Messages containing "does not exist" are always shown in yellow; all other messages are
+        shown in green only when `verbose` is `True`, and all messages are written to the log file
+        when logging is enabled.
+
+        Arguments:
+            result : REQUIRED : Mapping of target property name (`str`) to status message (`str`),
+                as returned by `Synchronizer.syncComponent`.
+            verbose : REQUIRED : Keyword-only flag indicating whether `--verbose` (`-v`) is enabled.
+                Controls terminal visibility of non-missing status messages.
+                Possible values: `True`, `False`.
+        """
+        for prop, message in result.items():
+            if "does not exist" in message:
+                self._emit_sync_message(f"[{prop}] {message}", style="yellow")
+            else:
+                self._emit_sync_message(f"[{prop}] {message}", style="green", verbose_only=True, verbose=verbose)
+
+    def _emit_bulk_sync_results(self, result: dict, *, verbose: bool) -> None:
+        """
+        Emit per-target synchronization messages directly (without extra component/property prefixes)
+        for bulk sync commands (`sync_rules`, `sync_data_elements`, `sync_extensions`).
+        Messages containing "does not exist" are always shown in yellow; all other messages are
+        shown in green only when `verbose` is `True`, and all messages are written to the log file
+        when logging is enabled.
+
+        Arguments:
+            result : REQUIRED : Nested mapping of component name (`str`) to per-target status mapping
+                (`dict[str, str] | None`), as returned by `Synchronizer.syncRules`,
+                `Synchronizer.syncDataElements`, or `Synchronizer.syncExtensions`.
+            verbose : REQUIRED : Keyword-only flag indicating whether `--verbose` (`-v`) is enabled.
+                Controls terminal visibility of non-missing status messages.
+                Possible values: `True`, `False`.
+        """
+        for target_results in result.values():
+            for message in (target_results or {}).values():
+                if "does not exist" in message:
+                    self._emit_sync_message(f"{message}", style="yellow")
+                else:
+                    self._emit_sync_message(f"{message}", style="green", verbose_only=True, verbose=verbose)
 
     def _print_warning(self, message: str) -> None:
-        console.print(message, style="yellow", markup=False, highlight=False)
+        self._emit_sync_message(message, style="yellow", markup=False, highlight=False)
 
     def _print_dry_run_results(self, result: dict) -> None:
         table = Table(title="Dry Run Results")
@@ -603,13 +764,22 @@ class SynchronizerCLI(cmd.Cmd):
         table.add_column("base-published", style="blue")
         for prop in self.synchronizer.targets.keys():
             table.add_column(escape(str(prop)), style="green")
+        has_rows = False
         for key, items in result.items():
             if not items:
                 continue
+            has_rows = True
             component_name = escape(str(key))
-            base_enabled = "[green]True[/green]" if items.get("base-enabled", False) else "[red]False[/red]"
-            base_published = "[green]True[/green]" if items.get("base-published", False) else "[red]False[/red]"
+            base_enabled_val = items.get("base-enabled", False)
+            base_published_val = items.get("base-published", False)
+            base_enabled = "[green]True[/green]" if base_enabled_val else "[red]False[/red]"
+            base_published = "[green]True[/green]" if base_published_val else "[red]False[/red]"
             row = [component_name, base_enabled, base_published]
+            log_parts = [
+                str(key),
+                f"base-enabled={base_enabled_val}",
+                f"base-published={base_published_val}",
+            ]
             for prop in self.synchronizer.targets.keys():
                 raw_value = str(items.get(prop, ""))
                 escaped_value = escape(raw_value)
@@ -619,7 +789,11 @@ class SynchronizerCLI(cmd.Cmd):
                     else f"[yellow]{escaped_value}[/yellow]"
                 )
                 row.append(table_value)
+                log_parts.append(f"{prop}={raw_value}")
             table.add_row(*row)
+            self._write_log_line(" | ".join(log_parts))
+        if not has_rows:
+            self._write_log_line("Dry Run Results: no components")
         console.print(table)
 
     def do_check_component(self,ars:Any):
@@ -649,21 +823,27 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-p", "--published", help="Sync the latest published version of the component instead of the current version. Default False.", action="store_true", default=False)
         parser.add_argument("-c", "--create", help="Create the component if it does not exist. Default False.", action="store_true", default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process. Default False.", action="store_true", default=False)
+        parser.add_argument("-l", "--log", help="Log output messages to a timestamped log file (log_<timestamp>.txt). Default False.", action="store_true", default=False)
         try:
-            args = parser.parse_args(shlex.split(args))
-            if args.id is not None:
-                result = self.synchronizer.syncComponent(componentId=args.id, publishedVersion=args.published, forceCreation=args.create, verbose=args.verbose)
-            else:
-                result = self.synchronizer.syncComponent(componentName=args.name, publishedVersion=args.published, forceCreation=args.create, verbose=args.verbose)
-            for prop, message in result.items():
-                if "does not exist" in message:
-                    console.print(f"[{prop}] {message}", style="yellow")
-                elif args.verbose:
-                    console.print(f"[{prop}] {message}", style="green")
+            parsed_args = parser.parse_args(shlex.split(args))
+        except SystemExit:
+            return
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return
-        except SystemExit:
+        try:
+            with self._sync_log_session("sync", parsed_args):
+                try:
+                    if parsed_args.id is not None:
+                        result = self.synchronizer.syncComponent(componentId=parsed_args.id, publishedVersion=parsed_args.published, forceCreation=parsed_args.create, verbose=parsed_args.verbose)
+                    else:
+                        result = self.synchronizer.syncComponent(componentName=parsed_args.name, publishedVersion=parsed_args.published, forceCreation=parsed_args.create, verbose=parsed_args.verbose)
+                    self._emit_component_sync_results(result, verbose=parsed_args.verbose)
+                except Exception as e:
+                    self._emit_sync_message(f"(!) Error: {str(e)}", style="red")
+                    return
+        except Exception as e:
+            console.print(f"(!) Error: {str(e)}", style="red")
             return
     def do_sync_rules(self,args:Any):
         """Sync all rules between source and destination properties."""
@@ -671,25 +851,32 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-r", "--regex", help="Regex pattern to filter rules by name (partial match, non-case sensitive). Default None.", type=str, default=None)
         parser.add_argument("-c", "--create", help="Create rules that do not exist in the destination property. Default False.", action="store_true", default=False)
         parser.add_argument("-p", "--published", help="Sync the latest published version of the rules. Default False.", action="store_true", default=False)
-        parser.add_argument("-i", "--ignore_disabled", help="Skip disabled source rules. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
+        state_filter = parser.add_mutually_exclusive_group()
+        state_filter.add_argument("-i", "--ignore_disabled", help="Skip disabled source rules. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
+        state_filter.add_argument("-I", "--ignore_enabled", help="Only sync disabled source rules. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process, including successes. Default False.", action="store_true", default=False)
         parser.add_argument("-dr", "--dry_run", help="Simulate the synchronization without making any actual changes. Default False.", action="store_true", default=False)
+        parser.add_argument("-l", "--log", help="Log output messages to a timestamped log file (log_<timestamp>.txt). Default False.", action="store_true", default=False)
         try:
-            args = parser.parse_args(shlex.split(args))
-            result = self.synchronizer.syncRules(regex=args.regex, forceCreation=args.create, publishedVersion=args.published, ignoreDisabled=args.ignore_disabled, dryRun=args.dry_run, warningHandler=self._print_warning)
-            if args.dry_run:
-                self._print_dry_run_results(result)
-                return
-            for ruleName, targetResults in result.items():
-                for prop, message in (targetResults or {}).items():
-                    if "does not exist" in message:
-                        console.print(f"{message}", style="yellow")
-                    elif args.verbose:
-                        console.print(f"{message}", style="green")
+            parsed_args = parser.parse_args(shlex.split(args))
+        except SystemExit:
+            return
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return
-        except SystemExit:
+        try:
+            with self._sync_log_session("sync_rules", parsed_args):
+                try:
+                    result = self.synchronizer.syncRules(regex=parsed_args.regex, forceCreation=parsed_args.create, publishedVersion=parsed_args.published, ignoreDisabled=parsed_args.ignore_disabled, ignoreEnabled=parsed_args.ignore_enabled, dryRun=parsed_args.dry_run, warningHandler=self._print_warning)
+                    if parsed_args.dry_run:
+                        self._print_dry_run_results(result)
+                        return
+                    self._emit_bulk_sync_results(result, verbose=parsed_args.verbose)
+                except Exception as e:
+                    self._emit_sync_message(f"(!) Error: {str(e)}", style="red")
+                    return
+        except Exception as e:
+            console.print(f"(!) Error: {str(e)}", style="red")
             return
 
     def do_sync_data_elements(self,args:Any):
@@ -698,25 +885,32 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-r", "--regex", help="Regex pattern to filter data elements by name (partial match, non-case sensitive). Default None.", type=str, default=None)
         parser.add_argument("-c", "--create", help="Create data elements that do not exist in the destination property. Default False.", action="store_true", default=False)
         parser.add_argument("-p", "--published", help="Sync the latest published version of the data elements. Default False.", action="store_true", default=False)
-        parser.add_argument("-i", "--ignore_disabled", help="Skip disabled source data elements. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
+        state_filter = parser.add_mutually_exclusive_group()
+        state_filter.add_argument("-i", "--ignore_disabled", help="Skip disabled source data elements. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
+        state_filter.add_argument("-I", "--ignore_enabled", help="Only sync disabled source data elements. Default False. A bare flag means True.", type=str2bool, nargs="?", const=True, default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process, including successes. Default False.", action="store_true", default=False)
         parser.add_argument("-dr", "--dry_run", help="Simulate the synchronization without making any actual changes. Default False.", action="store_true", default=False)
+        parser.add_argument("-l", "--log", help="Log output messages to a timestamped log file (log_<timestamp>.txt). Default False.", action="store_true", default=False)
         try:
-            args = parser.parse_args(shlex.split(args))
-            result = self.synchronizer.syncDataElements(regex=args.regex, forceCreation=args.create, publishedVersion=args.published, ignoreDisabled=args.ignore_disabled, dryRun=args.dry_run, warningHandler=self._print_warning)
-            if args.dry_run:
-                self._print_dry_run_results(result)
-                return
-            for deName, targetResults in result.items():
-                for prop, message in (targetResults or {}).items():
-                    if "does not exist" in message:
-                        console.print(f"{message}", style="yellow")
-                    elif args.verbose:
-                        console.print(f"{message}", style="green")
+            parsed_args = parser.parse_args(shlex.split(args))
+        except SystemExit:
+            return
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return
-        except SystemExit:
+        try:
+            with self._sync_log_session("sync_data_elements", parsed_args):
+                try:
+                    result = self.synchronizer.syncDataElements(regex=parsed_args.regex, forceCreation=parsed_args.create, publishedVersion=parsed_args.published, ignoreDisabled=parsed_args.ignore_disabled, ignoreEnabled=parsed_args.ignore_enabled, dryRun=parsed_args.dry_run, warningHandler=self._print_warning)
+                    if parsed_args.dry_run:
+                        self._print_dry_run_results(result)
+                        return
+                    self._emit_bulk_sync_results(result, verbose=parsed_args.verbose)
+                except Exception as e:
+                    self._emit_sync_message(f"(!) Error: {str(e)}", style="red")
+                    return
+        except Exception as e:
+            console.print(f"(!) Error: {str(e)}", style="red")
             return
 
     def do_sync_extensions(self,args:Any):
@@ -726,22 +920,27 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-c", "--create", help="Create extensions that do not exist in the destination property. Default False.", action="store_true", default=False)
         parser.add_argument("-v", "--verbose", help="Print detailed information about the sync process. Default False.", action="store_true", default=False)
         parser.add_argument("-dr", "--dry_run", help="Simulate the synchronization without making any actual changes. Default False.", action="store_true", default=False)
+        parser.add_argument("-l", "--log", help="Log output messages to a timestamped log file (log_<timestamp>.txt). Default False.", action="store_true", default=False)
         try:
-            args = parser.parse_args(shlex.split(args))
-            result = self.synchronizer.syncExtensions(regex=args.regex, forceCreation=args.create, verbose=args.verbose, dryRun=args.dry_run)
-            if args.dry_run:
-                self._print_dry_run_results(result)
-                return
-            for extName, targetResults in result.items():
-                for prop, message in (targetResults or {}).items():
-                    if "does not exist" in message:
-                        console.print(f"{message}", style="yellow")
-                    elif args.verbose:
-                        console.print(f"{message}", style="green")
+            parsed_args = parser.parse_args(shlex.split(args))
+        except SystemExit:
+            return
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return
-        except SystemExit:
+        try:
+            with self._sync_log_session("sync_extensions", parsed_args):
+                try:
+                    result = self.synchronizer.syncExtensions(regex=parsed_args.regex, forceCreation=parsed_args.create, verbose=parsed_args.verbose, dryRun=parsed_args.dry_run)
+                    if parsed_args.dry_run:
+                        self._print_dry_run_results(result)
+                        return
+                    self._emit_bulk_sync_results(result, verbose=parsed_args.verbose)
+                except Exception as e:
+                    self._emit_sync_message(f"(!) Error: {str(e)}", style="red")
+                    return
+        except Exception as e:
+            console.print(f"(!) Error: {str(e)}", style="red")
             return
 
     def do_rename_component(self,args:Any):
@@ -938,78 +1137,79 @@ class SynchronizerCLI(cmd.Cmd):
         parser.add_argument("-p", "--published", help="Boolean. Sync the latest published version of the component instead of the current version. Default False. Possible values: True, False", type=str2bool, nargs="?", const=True, default=False,)
         parser.add_argument("-dr", "--dry_run", help="Boolean. If set to True, will only check the sync status of the components without actually syncing them. Default False. Possible values: True, False", type=str2bool, nargs="?", const=True, default=False,)
         parser.add_argument("-v", "--verbose", help="Boolean. Print detailed information about the sync process. Default False. Possible values: True, False", type=str2bool, nargs="?", const=True, default=False)
+        parser.add_argument("-l", "--log", help="Boolean. Log output messages to a timestamped log file (log_<timestamp>.txt). Default False. Possible values: True, False", type=str2bool, nargs="?", const=True, default=False)
         try:
-            args = parser.parse_args(shlex.split(args))
-            publishedVersion = args.published # default False
-            libraryLinked = args.library_linked # default True
-            verbose = args.verbose # default False
-            if args.published:
-                publishedVersion = True
-                libraryLinked = False
-            if args.id is not None:
-                lib = self.synchronizer.base["api"].getLibrary(args.id, return_class=True)
-            else:
-                libs = self.synchronizer.base["api"].getLibraries()
-                matching_libs = [lib for lib in libs if lib['attributes']['name'] == args.name]
-                if not matching_libs:
-                    console.print(f"Library '{args.name}' not found in this property.", style="red")
-                    return
-                lib = self.synchronizer.base["api"].getLibrary(matching_libs[0]['id'], return_class=True)
-            if args.dry_run:
-                results = self.synchronizer.__checkLibrarySync__(library=lib.id, state=lib.state, excludeSimilar=False,libraryLinked=libraryLinked,publishedVersion=publishedVersion)
-                console.print_json(json.dumps(results, indent=4))
-                return
-            rules = lib.getRules()
-            dataelements = lib.getDataElements()
-            extensions = lib.getExtensions()
-            if len(extensions)>0:
-                console.print(f"Upgrading {len(extensions)} extension{'s' if len(extensions) > 1 else ''} from library '{lib.name}'...", style="blue")
-                for ext in extensions:
-                    try:
-                        response = self.synchronizer.upgradeTargetExtension(extensionName=ext['attributes']['name'], platform=ext['attributes']['platform'], verbose=args.verbose)
-                        for prop, message in response.items():
-                            if message.startswith("Could not upgrade"):
-                                console.print(f"[{prop}] {message}", style="red")
-                            elif args.verbose:
-                                console.print(f"[{prop}] {message}", style="green")
-                    except Exception as e:
-                        console.print(f"(!) Error upgrading extension '{ext['attributes']['name']}': {str(e)}", style="red")
-            if len(rules)>0:
-                console.print(f"Syncing {len(rules)} rule{'s' if len(rules) > 1 else ''} from library '{lib.name}'...", style="blue")
-                for rule in rules:
-                    try:
-                        if args.library_linked:
-                            ruleId = rule['links']['self'].split('/').pop()
-                        else:
-                            ruleId = rule['id']
-                        response = self.synchronizer.syncComponent(componentId=ruleId, publishedVersion=publishedVersion, forceCreation=args.create,libraryLinked=libraryLinked,verbose=args.verbose)
-                        for prop, message in response.items():
-                            if "does not exist" in message:
-                                console.print(f"[{prop}] {message}", style="yellow")
-                            elif args.verbose:
-                                console.print(f"[{prop}] {message}", style="green")
-                    except Exception as e:
-                        console.print(f"(!) Error syncing rule '{rule['attributes']['name']}': {str(e)}", style="red")
-            if len(dataelements)>0:
-                console.print(f"Syncing {len(dataelements)} data element{'s' if len(dataelements) > 1 else ''} from library '{lib.name}'...", style="blue")
-                for de in dataelements:
-                    try:
-                        if args.library_linked:
-                            deId = de['links']['self'].split('/').pop()
-                        else:
-                            deId = de['id']
-                        response = self.synchronizer.syncComponent(componentId=deId, publishedVersion=publishedVersion, forceCreation=args.create,libraryLinked=libraryLinked,verbose=args.verbose)
-                        for prop, message in response.items():
-                            if "does not exist" in message:
-                                console.print(f"[{prop}] {message}", style="yellow")
-                            elif args.verbose:
-                                console.print(f"[{prop}] {message}", style="green")
-                    except Exception as e:
-                        console.print(f"(!) Error syncing data element '{de['attributes']['name']}': {str(e)}", style="red")
+            parsed_args = parser.parse_args(shlex.split(args))
+        except SystemExit:
+            return
         except Exception as e:
             console.print(f"(!) Error: {str(e)}", style="red")
             return
-        except SystemExit:
+        try:
+            with self._sync_log_session("sync_from_library", parsed_args):
+                try:
+                    publishedVersion = parsed_args.published # default False
+                    libraryLinked = parsed_args.library_linked # default True
+                    if parsed_args.published:
+                        publishedVersion = True
+                        libraryLinked = False
+                    if parsed_args.id is not None:
+                        lib = self.synchronizer.base["api"].getLibrary(parsed_args.id, return_class=True)
+                    else:
+                        libs = self.synchronizer.base["api"].getLibraries()
+                        matching_libs = [lib for lib in libs if lib['attributes']['name'] == parsed_args.name]
+                        if not matching_libs:
+                            self._emit_sync_message(f"Library '{parsed_args.name}' not found in this property.", style="red")
+                            return
+                        lib = self.synchronizer.base["api"].getLibrary(matching_libs[0]['id'], return_class=True)
+                    if parsed_args.dry_run:
+                        results = self.synchronizer.__checkLibrarySync__(library=lib.id, state=lib.state, excludeSimilar=False,libraryLinked=libraryLinked,publishedVersion=publishedVersion)
+                        self._print_dry_run_results(results)
+                        return
+                    rules = lib.getRules()
+                    dataelements = lib.getDataElements()
+                    extensions = lib.getExtensions()
+                    if len(extensions)>0:
+                        self._emit_sync_message(f"Upgrading {len(extensions)} extension{'s' if len(extensions) > 1 else ''} from library '{lib.name}'...", style="blue")
+                        for ext in extensions:
+                            try:
+                                response = self.synchronizer.upgradeTargetExtension(extensionName=ext['attributes']['name'], platform=ext['attributes']['platform'], verbose=parsed_args.verbose)
+                                for prop, message in response.items():
+                                    if message.startswith("Could not upgrade"):
+                                        self._emit_sync_message(f"[{prop}] {message}", style="red")
+                                    else:
+                                        self._emit_sync_message(f"[{prop}] {message}", style="green", verbose_only=True, verbose=parsed_args.verbose)
+                            except Exception as e:
+                                self._emit_sync_message(f"(!) Error upgrading extension '{ext['attributes']['name']}': {str(e)}", style="red")
+                    if len(rules)>0:
+                        self._emit_sync_message(f"Syncing {len(rules)} rule{'s' if len(rules) > 1 else ''} from library '{lib.name}'...", style="blue")
+                        for rule in rules:
+                            try:
+                                if parsed_args.library_linked:
+                                    ruleId = rule['links']['self'].split('/').pop()
+                                else:
+                                    ruleId = rule['id']
+                                response = self.synchronizer.syncComponent(componentId=ruleId, publishedVersion=publishedVersion, forceCreation=parsed_args.create,libraryLinked=libraryLinked,verbose=parsed_args.verbose)
+                                self._emit_component_sync_results(response, verbose=parsed_args.verbose)
+                            except Exception as e:
+                                self._emit_sync_message(f"(!) Error syncing rule '{rule['attributes']['name']}': {str(e)}", style="red")
+                    if len(dataelements)>0:
+                        self._emit_sync_message(f"Syncing {len(dataelements)} data element{'s' if len(dataelements) > 1 else ''} from library '{lib.name}'...", style="blue")
+                        for de in dataelements:
+                            try:
+                                if parsed_args.library_linked:
+                                    deId = de['links']['self'].split('/').pop()
+                                else:
+                                    deId = de['id']
+                                response = self.synchronizer.syncComponent(componentId=deId, publishedVersion=publishedVersion, forceCreation=parsed_args.create,libraryLinked=libraryLinked,verbose=parsed_args.verbose)
+                                self._emit_component_sync_results(response, verbose=parsed_args.verbose)
+                            except Exception as e:
+                                self._emit_sync_message(f"(!) Error syncing data element '{de['attributes']['name']}': {str(e)}", style="red")
+                except Exception as e:
+                    self._emit_sync_message(f"(!) Error: {str(e)}", style="red")
+                    return
+        except Exception as e:
+            console.print(f"(!) Error: {str(e)}", style="red")
             return
     
     def do_create_libraries(self,args:Any):

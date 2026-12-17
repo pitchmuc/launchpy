@@ -277,6 +277,7 @@ class Synchronizer:
             libraryLinked : OPTIONAL : If you want to take a component ID that are associated to a specific library. Default: False. If set to True, the method will look for the component in the library and take the version linked to the library instead of the latest version in the property. Do not work for Extensions.
             verbose : OPTIONAL : If set to True, it will print the synchronization status of each property. Default: False.
             ignoreDisabled : OPTIONAL : Skip disabled source rules and data elements, returning an empty dictionary. Uses the selected revision. Default: False.
+            ignoreEnabled : OPTIONAL : Skip enabled source rules and data elements, returning an empty dictionary. Uses the selected revision. Default: False.
         """
         timeout = kwargs.get('timeout',None)
         libraryLinked = kwargs.get('libraryLinked',False)
@@ -285,9 +286,11 @@ class Synchronizer:
             raise ValueError('Require a component Name of a component ID')
         response = {}
         cmp_baseDict = self.__prepareBaseComponent__(componentName=componentName,componentId=componentId,publishedVersion=publishedVersion,libraryLinked=libraryLinked)
-        if (kwargs.get('ignoreDisabled',False)
-                and cmp_baseDict['component']['type'] in ('rules','data_elements')
-                and not cmp_baseDict['component']['attributes']['enabled']):
+        if (cmp_baseDict['component']['type'] in ('rules','data_elements')
+                and ((kwargs.get('ignoreDisabled',False)
+                      and not cmp_baseDict['component']['attributes']['enabled'])
+                     or (kwargs.get('ignoreEnabled',False)
+                         and cmp_baseDict['component']['attributes']['enabled']))):
             return response
         ## handling the data element
         if cmp_baseDict['component']['type'] == 'data_elements':
@@ -539,6 +542,7 @@ class Synchronizer:
         ignoreDisabled:bool=False,
         dryRun:bool=False, 
         warningHandler:Callable[[str], None] | None=None,
+        ignoreEnabled:bool=False,
     )->dict:
         """
         Synchronizing the rules in the base property to the target properties.
@@ -550,7 +554,10 @@ class Synchronizer:
             ignoreDisabled : OPTIONAL : Skip rules whose selected source revision is disabled. Skipped rules have an empty per-target result. Default: False.
             dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
             warningHandler : OPTIONAL : A callback receiving warning text instead of printing it. Default: None (plain print).
+            ignoreEnabled : OPTIONAL : Skip rules whose selected source revision is enabled. Cannot be combined with ignoreDisabled=True. Default: False.
         """
+        if ignoreDisabled and ignoreEnabled:
+            raise ValueError("ignoreDisabled and ignoreEnabled cannot both be True")
         if warningHandler is None:
             warningHandler = print
         base_rule_names = [rule['attributes']['name'] for rule in self.base['rules']]
@@ -559,7 +566,7 @@ class Synchronizer:
         results = {}
         if dryRun:
             with ThreadPoolExecutor() as executor:
-                future_to_name = {executor.submit(self.checkComponentSync, componentName=rule, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): rule for rule in base_rule_names}
+                future_to_name = {executor.submit(self.checkComponentSync, componentName=rule, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled, ignoreEnabled=ignoreEnabled): rule for rule in base_rule_names}
                 for future in future_to_name:
                     name = future_to_name[future]
                     try:
@@ -569,7 +576,7 @@ class Synchronizer:
                         results[name] = {}
         else:
             with ThreadPoolExecutor() as executor:
-                future_to_name = {executor.submit(self.syncComponent, componentName=rule, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): rule for rule in base_rule_names}
+                future_to_name = {executor.submit(self.syncComponent, componentName=rule, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled, ignoreEnabled=ignoreEnabled): rule for rule in base_rule_names}
                 for future in future_to_name:
                     name = future_to_name[future]
                     try:
@@ -586,6 +593,7 @@ class Synchronizer:
         ignoreDisabled:bool=False,
         dryRun:bool=False,
         warningHandler:Callable[[str], None] | None=None,
+        ignoreEnabled:bool=False,
     )->dict:
         """
         Synchronizing the data elements in the base property to the target properties.
@@ -597,7 +605,10 @@ class Synchronizer:
             ignoreDisabled : OPTIONAL : Skip data elements whose selected source revision is disabled. Skipped data elements have an empty per-target result. Default: False.
             dryRun : OPTIONAL : If set to True, the synchronization will be simulated without making any actual changes. Default: False.
             warningHandler : OPTIONAL : A callback receiving warning text instead of printing it. Default: None (plain print).
+            ignoreEnabled : OPTIONAL : Skip data elements whose selected source revision is enabled. Cannot be combined with ignoreDisabled=True. Default: False.
         """
+        if ignoreDisabled and ignoreEnabled:
+            raise ValueError("ignoreDisabled and ignoreEnabled cannot both be True")
         if warningHandler is None:
             warningHandler = print
         base_de_names = [de['attributes']['name'] for de in self.base['dataElements']]
@@ -606,7 +617,7 @@ class Synchronizer:
         results = {}
         if dryRun:
             with ThreadPoolExecutor() as executor:
-                future_to_name = {executor.submit(self.checkComponentSync, componentName=de, publishedVersion=publishedVersion,ignoreDisabled=ignoreDisabled): de for de in base_de_names}
+                future_to_name = {executor.submit(self.checkComponentSync, componentName=de, publishedVersion=publishedVersion,ignoreDisabled=ignoreDisabled, ignoreEnabled=ignoreEnabled): de for de in base_de_names}
                 for future in future_to_name:
                     name = future_to_name[future]
                     try:
@@ -616,7 +627,7 @@ class Synchronizer:
                         results[name] = {}
         else:
             with ThreadPoolExecutor() as executor:
-                future_to_name = {executor.submit(self.syncComponent, componentName=de, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled): de for de in base_de_names}
+                future_to_name = {executor.submit(self.syncComponent, componentName=de, forceCreation=forceCreation, publishedVersion=publishedVersion, ignoreDisabled=ignoreDisabled, ignoreEnabled=ignoreEnabled): de for de in base_de_names}
                 for future in future_to_name:
                     name = future_to_name[future]
                     try:
@@ -859,6 +870,7 @@ class Synchronizer:
             event_setting_path : [str,list] : The dot notation of the paths you want to verify for the setting object . ex: ["id",""]. If not provided, the complete settings are compared
             libraryLinked : bool : If you want to pass ID that are associated to a specific library. Default: False
             ignoreDisabled : bool : If you want to ignore components that are disabled. Default: False
+            ignoreEnabled : bool : If you want to ignore components that are enabled. Default: False
         """
         if componentName is None and componentId is None:
             raise ValueError('Require a component Name of a component ID')
@@ -866,9 +878,11 @@ class Synchronizer:
         dict_result = {tar:"" for tar in self.targets.keys()}
         dict_result['base-enabled'] = cmp_baseDict['component']['attributes'].get('enabled',False)        
         dict_result['base-published'] = cmp_baseDict['component']['attributes'].get('published',False)
-        if kwargs.get('ignoreDisabled',False) and not cmp_baseDict['component']['attributes'].get('enabled',False):
+        if ((kwargs.get('ignoreDisabled',False) and not dict_result['base-enabled'])
+                or (kwargs.get('ignoreEnabled',False) and dict_result['base-enabled'])):
+            state = "enabled" if dict_result['base-enabled'] else "disabled"
             for tar in self.targets.keys():
-                dict_result[tar] = "Component is disabled and will be ignored during synchronization"
+                dict_result[tar] = f"Component is {state} and will be ignored during synchronization"
             return dict_result
         if cmp_baseDict['component']['type'] == 'data_elements':
             for target in list(self.targets.keys()):
